@@ -1641,6 +1641,16 @@ builtin_attribute(Tuple, <<"index">>) when is_tuple(Tuple) ->
     {ok, {py_native_varargs, fun(Args) -> tuple_index(Tuple, Args) end}};
 builtin_attribute(Tuple, <<"count">>) when is_tuple(Tuple) ->
     {ok, {py_native_varargs, fun(Args) -> tuple_count(Tuple, Args) end}};
+builtin_attribute(Pid, <<"send">>) when is_pid(Pid) ->
+    {ok, fun(Message) -> pid_send(Pid, Message) end};
+builtin_attribute(Pid, <<"link">>) when is_pid(Pid) ->
+    {ok, fun() -> pyrlang_actor:link(Pid) end};
+builtin_attribute(Pid, <<"unlink">>) when is_pid(Pid) ->
+    {ok, fun() -> pyrlang_actor:unlink(Pid) end};
+builtin_attribute(Pid, <<"monitor">>) when is_pid(Pid) ->
+    {ok, fun() -> pyrlang_actor:monitor(Pid) end};
+builtin_attribute(Pid, <<"exit">>) when is_pid(Pid) ->
+    {ok, fun(Reason) -> pyrlang_actor:exit(Pid, Reason) end};
 builtin_attribute(#{py_exception := true, type := Type}, <<"__class__">>) ->
     {ok, pyrlang_exception:type(Type)};
 builtin_attribute(#{py_exception := true} = Exception, Attr) ->
@@ -1759,6 +1769,14 @@ builtin_attribute({py_instance_dict, Instance}, <<"__contains__">>) ->
     {ok, fun(Key) -> maps:is_key(Key, instance_dict_attrs(Instance)) end};
 builtin_attribute(_Object, _Name) ->
     error.
+
+pid_send(Pid, Message) ->
+    try
+        pyrlang_actor:send(Pid, Message)
+    catch
+        error:{unsendable, Reason} ->
+            raise_builtin(<<"TypeError">>, {unsendable, Reason})
+    end.
 
 builtin_exception_attribute(#{py_exception := true} = Exception, <<"args">>) ->
     {ok, pyrlang_exception:args(Exception)};

@@ -757,6 +757,34 @@ builtin_erlang_system_message_wrappers_expose_fields_test() ->
         "(call.ref == 'ref') + (call.reply_to == me) + (call.request[1] == 7) + (reply.value == 42) + (exit.reason == 'normal')\n",
     ?assertMatch({ok, 5, _Env}, pyrlang:run_string(Source)).
 
+builtin_erlang_pids_have_process_methods_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import atom, receive, self, spawn, trap_exit\n"
+        "parent = self()\n"
+        "def echo_once():\n"
+        "    import erlang as erl\n"
+        "    msg = erl.receive()\n"
+        "    parent.send(('got', msg))\n"
+        "pid = spawn(echo_once)\n"
+        "pid.send(41)\n"
+        "msg = receive(timeout=1000)\n"
+        "ref = pid.monitor()\n"
+        "pid.exit('done')\n"
+        "down = receive(timeout=1000)\n"
+        "trap_exit(True)\n"
+        "def wait_forever():\n"
+        "    import erlang as erl\n"
+        "    erl.receive()\n"
+        "linked = spawn(wait_forever)\n"
+        "linked.link()\n"
+        "linked.unlink()\n"
+        "linked.exit('boom')\n"
+        "left = receive(timeout=50, default='empty')\n"
+        "trap_exit(False)\n"
+        "(msg[0] == 'got') + (msg[1] == 41) + (down[0] == atom('DOWN')) + (down[1] == ref) + (down[2] == pid) + (left == 'empty')\n",
+    ?assertMatch({ok, 6, _Env}, pyrlang:run_string(Source)).
+
 builtin_os_environ_is_actor_local_mapping_test() ->
     pyrlang_heap:init(),
     Source =
