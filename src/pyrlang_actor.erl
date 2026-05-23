@@ -8,12 +8,18 @@
         spawn/2,
         spawn_link/1,
         spawn_link/2,
+        spawn_monitor/1,
+        spawn_monitor/2,
         self/0,
         make_ref/0,
         register/2,
+        unregister/1,
         whereis/1,
         link/1,
+        unlink/1,
         monitor/1,
+        node/0,
+        nodes/0,
         exit/2
     ]}
 ).
@@ -23,9 +29,12 @@
     spawn/2,
     spawn_link/1,
     spawn_link/2,
+    spawn_monitor/1,
+    spawn_monitor/2,
     self/0,
     make_ref/0,
     send/2,
+    send_after/3,
     recv/0,
     recv/1,
     recv/2,
@@ -38,11 +47,15 @@
     call_monitored/3,
     reply/2,
     link/1,
+    unlink/1,
     monitor/1,
     demonitor/1,
     trap_exit/1,
     exit/2,
     register/2,
+    unregister/1,
+    node/0,
+    nodes/0,
     whereis/1
 ]).
 
@@ -66,6 +79,16 @@ spawn_link(Fun, Args) when is_function(Fun), is_list(Args) ->
     WireArgs = pyrlang_send:export(Args),
     erlang:spawn_link(fun() -> boot(Fun, WireArgs) end).
 
+-spec spawn_monitor(fun()) -> {pid(), reference()}.
+spawn_monitor(Fun) ->
+    spawn_monitor(Fun, []).
+
+-spec spawn_monitor(fun(), [term()]) -> {pid(), reference()}.
+spawn_monitor(Fun, Args) when is_function(Fun), is_list(Args) ->
+    pyrlang_heap:ensure(),
+    WireArgs = pyrlang_send:export(Args),
+    erlang:spawn_monitor(fun() -> boot(Fun, WireArgs) end).
+
 boot(Fun, WireArgs) ->
     pyrlang_heap:init(),
     erlang:put(?PY_ACTOR_KEY, true),
@@ -86,6 +109,12 @@ send(Pid, Message) when is_pid(Pid) ->
     Wire = pyrlang_send:export(Message),
     Pid ! {?PY_MSG, erlang:self(), Wire},
     ok.
+
+-spec send_after(non_neg_integer(), pid(), term()) -> reference().
+send_after(Millis, Pid, Message) when is_integer(Millis), Millis >= 0, is_pid(Pid) ->
+    pyrlang_heap:ensure(),
+    Wire = pyrlang_send:export(Message),
+    erlang:send_after(Millis, Pid, {?PY_MSG, erlang:self(), Wire}).
 
 -spec recv() -> term().
 recv() ->
@@ -157,6 +186,10 @@ reply({Pid, Ref}, Value) ->
 link(Pid) ->
     erlang:link(Pid).
 
+-spec unlink(pid()) -> true.
+unlink(Pid) ->
+    erlang:unlink(Pid).
+
 -spec monitor(pid()) -> reference().
 monitor(Pid) ->
     erlang:monitor(process, Pid).
@@ -176,6 +209,18 @@ exit(Pid, Reason) ->
 -spec register(atom(), pid()) -> true.
 register(Name, Pid) ->
     erlang:register(Name, Pid).
+
+-spec unregister(atom()) -> true.
+unregister(Name) ->
+    erlang:unregister(Name).
+
+-spec node() -> atom().
+node() ->
+    erlang:node().
+
+-spec nodes() -> [atom()].
+nodes() ->
+    erlang:nodes().
 
 -spec whereis(atom()) -> pid() | undefined.
 whereis(Name) ->

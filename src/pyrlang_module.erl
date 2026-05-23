@@ -2223,14 +2223,19 @@ builtin_module(<<"erlang">>) ->
         <<"__package__">> => <<"">>,
         <<"__path__">> => none,
         <<"self">> => fun pyrlang_actor:self/0,
-        <<"spawn">> => fun builtin_spawn/1,
-        <<"spawn_link">> => fun builtin_spawn_link/1,
+        <<"node">> => fun builtin_node/0,
+        <<"nodes">> => fun builtin_nodes/0,
+        <<"spawn">> => {py_native_call, fun builtin_spawn_call/2},
+        <<"spawn_link">> => {py_native_call, fun builtin_spawn_link_call/2},
+        <<"spawn_monitor">> => {py_native_call, fun builtin_spawn_monitor_call/2},
         <<"send">> => fun builtin_send/2,
-        <<"receive">> => {py_native_varargs, fun builtin_receive/1},
+        <<"send_after">> => {py_native_call, fun builtin_send_after/2},
+        <<"receive">> => {py_native_call, fun builtin_receive/2},
         <<"receive_match">> => {py_native_varargs, fun builtin_receive_match/1},
         <<"receive_match_bindings">> => {py_native_varargs, fun builtin_receive_match_bindings/1},
         <<"make_ref">> => fun pyrlang_actor:make_ref/0,
         <<"link">> => fun pyrlang_actor:link/1,
+        <<"unlink">> => fun pyrlang_actor:unlink/1,
         <<"monitor">> => fun pyrlang_actor:monitor/1,
         <<"demonitor">> => fun pyrlang_actor:demonitor/1,
         <<"trap_exit">> => fun pyrlang_actor:trap_exit/1,
@@ -2242,6 +2247,7 @@ builtin_module(<<"erlang">>) ->
         <<"atom">> => fun builtin_atom/1,
         <<"apply">> => {py_native_call, fun builtin_apply/2},
         <<"register">> => fun builtin_register/2,
+        <<"unregister">> => fun builtin_unregister/1,
         <<"whereis">> => fun builtin_whereis/1
     }};
 builtin_module(<<"os">>) ->
@@ -3229,14 +3235,29 @@ builtin_module(<<"email.utils">>) ->
 builtin_module(_Name) ->
     error.
 
-builtin_spawn(Callable) ->
-    pyrlang_actor:spawn(fun spawned_py_callable/1, [Callable]).
+builtin_node() ->
+    atom_to_binary(pyrlang_actor:node(), utf8).
 
-builtin_spawn_link(Callable) ->
-    pyrlang_actor:spawn_link(fun spawned_py_callable/1, [Callable]).
+builtin_nodes() ->
+    pyrlang_heap:list([atom_to_binary(Node, utf8) || Node <- pyrlang_actor:nodes()]).
 
-spawned_py_callable(Callable) ->
-    pyrlang_eval:call(Callable, []).
+builtin_spawn_call([Callable | Args], KwArgs) ->
+    pyrlang_actor:spawn(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+builtin_spawn_call(Args, _KwArgs) ->
+    erlang:error({arity_error, {spawn, length(Args)}}).
+
+builtin_spawn_link_call([Callable | Args], KwArgs) ->
+    pyrlang_actor:spawn_link(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+builtin_spawn_link_call(Args, _KwArgs) ->
+    erlang:error({arity_error, {spawn_link, length(Args)}}).
+
+builtin_spawn_monitor_call([Callable | Args], KwArgs) ->
+    pyrlang_actor:spawn_monitor(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+builtin_spawn_monitor_call(Args, _KwArgs) ->
+    erlang:error({arity_error, {spawn_monitor, length(Args)}}).
+
+spawned_py_callable(Callable, Args, KwArgs) ->
+    pyrlang_eval:call(Callable, {call_args, Args, KwArgs}).
 
 builtin_send(Pid, Message) ->
     try
@@ -3249,6 +3270,11 @@ builtin_send(Pid, Message) ->
                 )
             )
     end.
+
+builtin_send_after([Millis, Pid, Message], KwArgs) when map_size(KwArgs) =:= 0 ->
+    pyrlang_actor:send_after(Millis, Pid, Message);
+builtin_send_after(Args, _KwArgs) ->
+    erlang:error({arity_error, {send_after, length(Args)}}).
 
 pkgutil_iter_modules([]) ->
     pkgutil_iter_modules([pyrlang_heap:list([unicode:characters_to_binary(Path) || Path <- path()])]);
@@ -3367,14 +3393,32 @@ pkgutil_module_file_name(Entry) ->
         _ -> none
     end.
 
-builtin_receive([]) ->
-    pyrlang_actor:recv();
-builtin_receive([Timeout]) ->
-    pyrlang_actor:recv(Timeout);
-builtin_receive([Timeout, Default]) ->
-    pyrlang_actor:recv(Timeout, Default);
-builtin_receive(Args) ->
-    erlang:error({arity_error, {'receive', length(Args)}}).
+builtin_receive(Args0, KwArgs0) ->
+    ensure_receive_kwargs(KwArgs0),
+    {Match, KwArgs1} = take_kw_or_default(<<"match">>, unset, none, KwArgs0),
+    {Args, TimeoutFromArgs, DefaultFromArgs} = receive_positional(Args0),
+    {Timeout, KwArgs2} = take_kw_or_default(<<"timeout">>, TimeoutFromArgs, infinity, KwArgs1),
+    {Default, KwArgs} = take_kw_or_default(<<"default">>, DefaultFromArgs, timeout, KwArgs2),
+    case {Args, map_size(KwArgs), Match} of
+        {ok, 0, none} -> pyrlang_actor:recv(Timeout, Default);
+        {ok, 0, Pattern} -> pyrlang_actor:recv_match(Pattern, Timeout, Default);
+        {{error, Arity}, _Size, _Match} -> erlang:error({arity_error, {'receive', Arity}})
+    end.
+
+ensure_receive_kwargs(KwArgs) ->
+    case maps:keys(maps:without([<<"match">>, <<"timeout">>, <<"default">>], KwArgs)) of
+        [] -> ok;
+        [Unknown | _] -> erlang:error({type_error, {unexpected_keyword_argument, Unknown}})
+    end.
+
+receive_positional([]) ->
+    {ok, unset, unset};
+receive_positional([Timeout]) ->
+    {ok, Timeout, unset};
+receive_positional([Timeout, Default]) ->
+    {ok, Timeout, Default};
+receive_positional(Args) ->
+    {{error, length(Args)}, unset, unset}.
 
 builtin_receive_match([Pattern]) ->
     pyrlang_actor:recv_match(Pattern);
@@ -5667,6 +5711,15 @@ builtin_apply(Args, _KwArgs) ->
 
 builtin_register(Name, Pid) ->
     pyrlang_actor:register(existing_atom_or_raise(Name), Pid).
+
+builtin_unregister(Name) ->
+    Atom = existing_atom_or_raise(Name),
+    try
+        pyrlang_actor:unregister(Atom)
+    catch
+        error:badarg ->
+            none
+    end.
 
 builtin_whereis(Name) ->
     case existing_atom(Name) of

@@ -511,12 +511,55 @@ builtin_erlang_module_exposes_actor_primitives_test() ->
         "receive()\n",
     ?assertMatch({ok, <<"hello">>, _Env}, pyrlang:run_string(Source)).
 
+builtin_erlang_spawn_passes_args_and_kwargs_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import self, spawn, send, receive\n"
+        "parent = self()\n"
+        "def worker(value, *, extra=0):\n"
+        "    send(parent, value + extra)\n"
+        "pid = spawn(worker, 2, extra=3)\n"
+        "receive()\n",
+    ?assertMatch({ok, 5, _Env}, pyrlang:run_string(Source)).
+
+builtin_erlang_spawn_monitor_reports_down_in_source_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import atom, receive, spawn_monitor\n"
+        "def worker():\n"
+        "    return 1\n"
+        "pid, ref = spawn_monitor(worker)\n"
+        "msg = receive(timeout=1000)\n"
+        "(msg[0] == atom('DOWN')) + (msg[1] == ref) + (msg[2] == pid)\n",
+    ?assertMatch({ok, 3, _Env}, pyrlang:run_string(Source)).
+
 builtin_erlang_receive_supports_timeout_and_default_in_source_test() ->
     pyrlang_heap:init(),
     Source =
         "from erlang import receive\n"
         "receive(0, 'empty')\n",
     ?assertMatch({ok, <<"empty">>, _Env}, pyrlang:run_string(Source)).
+
+builtin_erlang_receive_supports_keywords_in_source_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import any, self, send, receive\n"
+        "me = self()\n"
+        "send(me, ('skip', 1))\n"
+        "send(me, ('want', 2))\n"
+        "matched = receive(match=('want', any()), timeout=1000, default='empty')\n"
+        "left = receive(timeout=1000)\n"
+        "matched[1] + left[1]\n",
+    ?assertMatch({ok, 3, _Env}, pyrlang:run_string(Source)).
+
+erlang_send_after_delivers_message_in_source_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import receive, self, send_after\n"
+        "ref = send_after(10, self(), ('later', 7))\n"
+        "msg = receive(timeout=1000)\n"
+        "(ref is not None) + (msg[0] == 'later') + msg[1]\n",
+    ?assertMatch({ok, 9, _Env}, pyrlang:run_string(Source)).
 
 source_level_selective_receive_preserves_unmatched_messages_test() ->
     pyrlang_heap:init(),
@@ -617,6 +660,21 @@ builtin_erlang_spawn_link_is_source_level_linked_spawn_test() ->
         "(msg[0] == atom('EXIT')) + (msg[1] == pid)\n",
     ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)).
 
+builtin_erlang_unlink_prevents_exit_signal_in_source_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import exit, receive, spawn_link, trap_exit, unlink\n"
+        "trap_exit(True)\n"
+        "def worker():\n"
+        "    receive()\n"
+        "pid = spawn_link(worker)\n"
+        "unlink(pid)\n"
+        "exit(pid, 'boom')\n"
+        "msg = receive(timeout=50, default='empty')\n"
+        "trap_exit(False)\n"
+        "msg\n",
+    ?assertMatch({ok, <<"empty">>, _Env}, pyrlang:run_string(Source)).
+
 builtin_erlang_apply_calls_existing_erlang_functions_explicitly_test() ->
     pyrlang_heap:init(),
     Source =
@@ -641,6 +699,27 @@ builtin_erlang_register_and_whereis_do_not_create_atoms_test() ->
     ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)),
     _ = catch erlang:unregister(Name),
     ok.
+
+builtin_erlang_unregister_removes_registered_name_test() ->
+    pyrlang_heap:init(),
+    Name = pyrlang_registered_actor_test,
+    _ = catch erlang:unregister(Name),
+    Source =
+        "from erlang import self, register, unregister, whereis\n"
+        "register('pyrlang_registered_actor_test', self())\n"
+        "before = whereis('pyrlang_registered_actor_test')\n"
+        "unregister('pyrlang_registered_actor_test')\n"
+        "(before == self()) + (whereis('pyrlang_registered_actor_test') == None)\n",
+    ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)),
+    _ = catch erlang:unregister(Name),
+    ok.
+
+builtin_erlang_node_and_nodes_are_string_surfaces_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import node, nodes\n"
+        "(len(node()) > 0) + (len(nodes()) >= 0)\n",
+    ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)).
 
 builtin_os_environ_is_actor_local_mapping_test() ->
     pyrlang_heap:init(),
