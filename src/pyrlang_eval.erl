@@ -1004,9 +1004,11 @@ get_match_attr(Subject, Name) ->
 match_is_instance({py_ref, _} = Subject, Class) ->
     case {is_class_ref(Class), pyrlang_heap:type(Subject)} of
         {true, instance} ->
-            lists:member(Class, pyrlang_object:mro(maps:get(class, pyrlang_heap:data(Subject))));
+            SubjectMro = pyrlang_object:mro(maps:get(class, pyrlang_heap:data(Subject))),
+            lists:member(Class, SubjectMro) orelse runtime_class_key_member(Class, SubjectMro);
         {true, class} ->
-            lists:member(Class, pyrlang_object:mro(pyrlang_builtins:object_class(Subject)));
+            SubjectMro = pyrlang_object:mro(pyrlang_builtins:object_class(Subject)),
+            lists:member(Class, SubjectMro) orelse runtime_class_key_member(Class, SubjectMro);
         _ ->
             false
     end;
@@ -1019,6 +1021,26 @@ match_is_instance(Subject, Class) ->
             end;
         false ->
             false
+    end.
+
+runtime_class_key_member(Class, SubjectMro) ->
+    case runtime_class_key(Class) of
+        {ok, Key} ->
+            lists:any(
+                fun(SubjectClass) ->
+                    runtime_class_key(SubjectClass) =:= {ok, Key}
+                end,
+                SubjectMro
+            );
+        error ->
+            false
+    end.
+
+runtime_class_key(Class) ->
+    try pyrlang_object:get_attr(Class, <<"__pyrlang_runtime_class_key__">>) of
+        Key -> {ok, Key}
+    catch
+        _:_ -> error
     end.
 
 create_class(Name, BaseExprs, MetaclassExpr, ClassKwExprs, Body, Env0) ->

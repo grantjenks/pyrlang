@@ -2222,6 +2222,14 @@ builtin_module(<<"erlang">>) ->
         <<"__file__">> => builtin,
         <<"__package__">> => <<"">>,
         <<"__path__">> => none,
+        <<"Call">> => erlang_message_class(
+            <<"Call">>, [<<"ref">>, <<"reply_to">>, <<"request">>]
+        ),
+        <<"Reply">> => erlang_message_class(<<"Reply">>, [<<"ref">>, <<"value">>]),
+        <<"Down">> => erlang_message_class(
+            <<"Down">>, [<<"ref">>, <<"pid">>, <<"reason">>]
+        ),
+        <<"Exit">> => erlang_message_class(<<"Exit">>, [<<"pid">>, <<"reason">>]),
         <<"self">> => fun pyrlang_actor:self/0,
         <<"node">> => fun builtin_node/0,
         <<"nodes">> => fun builtin_nodes/0,
@@ -3240,6 +3248,50 @@ builtin_node() ->
 
 builtin_nodes() ->
     pyrlang_heap:list([atom_to_binary(Node, utf8) || Node <- pyrlang_actor:nodes()]).
+
+erlang_message_class(Name, Fields) ->
+    Object = maps:get(<<"object">>, pyrlang_builtins:env()),
+    Class = pyrlang_object:new_class(Name, [Object], #{
+        <<"__module__">> => <<"erlang">>,
+        <<"__match_args__">> => list_to_tuple(Fields),
+        <<"__pyrlang_runtime_class_key__">> => {<<"erlang">>, Name}
+    }),
+    ok = pyrlang_object:set_class_attr(
+        Class,
+        <<"__pyrlang_builtin_constructor__">>,
+        {py_native_call, fun(Args, KwArgs) -> erlang_message_new(Class, Name, Fields, Args, KwArgs) end}
+    ),
+    Class.
+
+erlang_message_new(Class, Name, Fields, Args, KwArgs) ->
+    case bind_erlang_message_fields(Fields, Args, KwArgs, #{}) of
+        {ok, Attrs} ->
+            Instance = pyrlang_object:instantiate(Class),
+            maps:foreach(fun(Field, Value) -> ok = pyrlang_object:set_attr(Instance, Field, Value) end, Attrs),
+            Instance;
+        {error, Reason} ->
+            erlang:error({type_error, {erlang_message_constructor, Name, Reason}})
+    end.
+
+bind_erlang_message_fields(Fields, Args, KwArgs, Attrs) when length(Args) =< length(Fields) ->
+    {PosFields, KwFields} = lists:split(length(Args), Fields),
+    PosAttrs = maps:merge(Attrs, maps:from_list(lists:zip(PosFields, Args))),
+    bind_erlang_message_keyword_fields(KwFields, KwArgs, PosAttrs);
+bind_erlang_message_fields(Fields, Args, _KwArgs, _Attrs) ->
+    {error, {arity, length(Fields), length(Args)}}.
+
+bind_erlang_message_keyword_fields([Field | Rest], KwArgs0, Attrs) ->
+    case maps:take(Field, KwArgs0) of
+        {Value, KwArgs} ->
+            bind_erlang_message_keyword_fields(Rest, KwArgs, Attrs#{Field => Value});
+        error ->
+            {error, {missing_argument, Field}}
+    end;
+bind_erlang_message_keyword_fields([], KwArgs, Attrs) ->
+    case maps:to_list(KwArgs) of
+        [] -> {ok, Attrs};
+        [{Unknown, _Value} | _] -> {error, {unexpected_keyword_argument, Unknown}}
+    end.
 
 builtin_spawn_call([Callable | Args], KwArgs) ->
     pyrlang_actor:spawn(fun spawned_py_callable/3, [Callable, Args, KwArgs]);

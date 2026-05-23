@@ -721,6 +721,42 @@ builtin_erlang_node_and_nodes_are_string_surfaces_test() ->
         "(len(node()) > 0) + (len(nodes()) >= 0)\n",
     ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)).
 
+builtin_erlang_system_message_wrappers_match_after_send_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import Down, Reply, receive, self, send, spawn\n"
+        "parent = self()\n"
+        "def worker():\n"
+        "    import erlang as erl\n"
+        "    msg = erl.receive()\n"
+        "    match msg:\n"
+        "        case erl.Down(ref, pid, reason):\n"
+        "            result = (ref == 'ref') + (pid == parent) + (reason == 'boom')\n"
+        "        case _:\n"
+        "            result = -100\n"
+        "    erl.send(parent, erl.Reply('done', result))\n"
+        "pid = spawn(worker)\n"
+        "send(pid, Down(ref='ref', pid=parent, reason='boom'))\n"
+        "reply = receive(timeout=1000)\n"
+        "match reply:\n"
+        "    case Reply(ref='done', value=value):\n"
+        "        final = value\n"
+        "    case _:\n"
+        "        final = -10\n"
+        "final\n",
+    ?assertMatch({ok, 3, _Env}, pyrlang:run_string(Source)).
+
+builtin_erlang_system_message_wrappers_expose_fields_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "from erlang import Call, Exit, Reply, self\n"
+        "me = self()\n"
+        "call = Call('ref', me, ('request', 7))\n"
+        "reply = Reply(ref='ref', value=42)\n"
+        "exit = Exit(me, reason='normal')\n"
+        "(call.ref == 'ref') + (call.reply_to == me) + (call.request[1] == 7) + (reply.value == 42) + (exit.reason == 'normal')\n",
+    ?assertMatch({ok, 5, _Env}, pyrlang:run_string(Source)).
+
 builtin_os_environ_is_actor_local_mapping_test() ->
     pyrlang_heap:init(),
     Source =
