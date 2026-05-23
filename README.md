@@ -84,6 +84,77 @@ Run the current verification suite:
 make test
 ```
 
+Concurrency contract examples:
+
+```python
+import erlang as erl
+
+parent = erl.self()
+
+def greeter():
+    msg = erl.receive()
+    erl.send(parent, ("hello", msg))
+
+pid = erl.spawn(greeter)
+erl.send(pid, "Grant")
+assert erl.receive() == ("hello", "Grant")
+```
+
+Links are for shared fate:
+
+```python
+import erlang as erl
+
+erl.trap_exit(True)
+
+def child():
+    raise RuntimeError("boom")
+
+pid = erl.spawn_link(child)
+exit_msg = erl.receive(timeout=1000)
+erl.trap_exit(False)
+```
+
+Monitors observe failure without linking fate:
+
+```python
+import erlang as erl
+
+def child():
+    return None
+
+pid = erl.spawn(child)
+ref = erl.monitor(pid)
+down_msg = erl.receive(timeout=1000)
+```
+
+The higher-level source supervisor surface is the planned OTP-shaped layer over
+the existing one-for-one supervisor foundation:
+
+```python
+import erlang as erl
+
+def worker():
+    while True:
+        msg = erl.receive()
+        if msg == "stop":
+            return
+
+sup = erl.supervisor.start([
+    erl.supervisor.child("worker", worker, [], restart="permanent"),
+])
+children = erl.supervisor.which_children(sup)
+```
+
+The `erlang` module is a Pyrlang builtin/proxy module for BEAM runtime
+concepts. It is imported with ordinary Python syntax, but it is not a CPython
+package and it must not hide BEAM actors behind threads, futures, asyncio tasks,
+or durable queue semantics. Actor messages are exported by the sender and
+imported by the receiver. Mutable values are copied across actor boundaries;
+object identity, mutation, module globals, and actor-local resources remain
+local to the owning actor. Timeouts mean no matching message was observed before
+the deadline, not that the remote process failed or did not act.
+
 Build and refresh executable entrypoint bits:
 
 ```bash

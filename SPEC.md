@@ -298,7 +298,82 @@ standard module, not a CPython package.
 
 ---
 
-# 9. Errors and Exits
+# 9. Concurrency Model
+
+The `erlang` module is a privileged Pyrlang builtin/proxy module for BEAM
+runtime concepts. Source code imports it with ordinary Python import syntax:
+
+```python
+import erlang as erl
+```
+
+That import loads BEAM-native Pyrlang runtime functions. It must not resolve to
+a CPython package, an asyncio shim, a thread-pool abstraction, or a generic RPC
+facade.
+
+The actor boundary is the main semantic boundary. Inside one actor, normal
+supported Python object semantics apply. Between actors, Pyrlang values are
+exported from the sender and imported into the receiver. Mutable lists, dicts,
+sets, exceptions, and user-defined objects that are sendable arrive as copied
+runtime values. Mutating a received object does not mutate the sender's object.
+
+Object identity is actor-local:
+
+```text
+obj is other
+id(obj)
+mutable object attributes
+module globals
+```
+
+These have meaning only inside the owning actor. Equality may be value-based
+across messages when user code defines it, but identity must not be treated as a
+distributed property.
+
+`send` and `call` are process messaging primitives, not durable queue or job-log
+APIs. If an application needs durable work, replay, exactly-once processing, or
+long-lived storage, it must use an explicit storage, log, queue, database, or
+supervised persistent service actor.
+
+Timeouts mean that no matching message was observed before the deadline:
+
+```text
+receive(timeout=...)
+call(..., timeout=...)
+```
+
+A timeout does not prove the remote process did not run, did not mutate its own
+state, or will not later send a reply. Timeout handling belongs in the
+application protocol.
+
+Local exceptions unwind local Pyrlang call stacks. Remote actor failures do not
+create one combined Python traceback across processes. Remote failures cross the
+actor boundary as exits, `DOWN` messages, supervisor restart events, or explicit
+application error values.
+
+Distribution extends process identity and message passing to other BEAM nodes,
+but it does not create shared memory. Remote spawn must only run code available
+to the remote Pyrlang node unless a later explicit code-loading protocol defines
+otherwise. Registered names are local to a node unless an API explicitly
+qualifies the node.
+
+The public API should remain clear about BEAM concepts:
+
+```text
+pid          process address
+reference    unique runtime reference
+link         shared-fate failure relationship
+monitor      failure observation without shared fate
+supervisor   process responsible for restarting children
+mailbox      per-actor message queue
+```
+
+The API must not make pids look like futures, promises, Python threads, or
+asyncio tasks. A pid is an address for message passing.
+
+---
+
+# 10. Errors and Exits
 
 Pyrlang supports Python-style exceptions for ordinary language errors.
 
@@ -316,7 +391,7 @@ supervisors restart children according to child specs
 
 ---
 
-# 10. BEAM Interop
+# 11. BEAM Interop
 
 Pyrlang may call Erlang modules through explicit interop APIs. Interop must be
 visible in source or configuration. It must not make CPython the execution
@@ -346,7 +421,7 @@ ports, supervised OS processes, dirty schedulers, or dedicated resource actors.
 
 ---
 
-# 11. Delete or Keep Out
+# 12. Delete or Keep Out
 
 Delete or keep out of the runtime path anything that depends on these ideas:
 
@@ -370,7 +445,7 @@ when they are clearly outside the Pyrlang execution path.
 
 ---
 
-# 12. Conformance Checklist
+# 13. Conformance Checklist
 
 A change moves the project toward Pyrlang only if it preserves these rules:
 
