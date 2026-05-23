@@ -70,6 +70,8 @@ export_object_data(set, Map, State) when is_map(Map) ->
     export_map(maps:to_list(Map), [], State);
 export_object_data(object, Attrs, State) when is_map(Attrs) ->
     export_map(maps:to_list(Attrs), [], State);
+export_object_data(module, #{name := Name}, State) ->
+    {{module, Name}, State};
 export_object_data(instance, #{attrs := Attrs} = Data, State) when is_map(Attrs) ->
     case maps:get(<<"__pyrlang_unsendable__">>, Attrs, false) of
         false -> export_custom_object_data(instance, Data, State);
@@ -183,6 +185,8 @@ import_object_data(object, {map, Pairs}, Objects, RefMap) ->
         }
      || {Key, Value} <- Pairs
     ]);
+import_object_data(module, {module, Name}, _Objects, _RefMap) ->
+    pyrlang_heap:data(pyrlang_module:load(Name));
 import_object_data(_Type, {custom, _TypeName, WireData}, Objects, RefMap) ->
     import_value_with_objects(WireData, Objects, RefMap).
 

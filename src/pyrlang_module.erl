@@ -2230,6 +2230,7 @@ builtin_module(<<"erlang">>) ->
             <<"Down">>, [<<"ref">>, <<"pid">>, <<"reason">>]
         ),
         <<"Exit">> => erlang_message_class(<<"Exit">>, [<<"pid">>, <<"reason">>]),
+        <<"GenServer">> => genserver_class(),
         <<"self">> => fun pyrlang_actor:self/0,
         <<"node">> => fun builtin_node/0,
         <<"nodes">> => fun builtin_nodes/0,
@@ -2242,6 +2243,11 @@ builtin_module(<<"erlang">>) ->
         <<"receive_match">> => {py_native_varargs, fun builtin_receive_match/1},
         <<"receive_match_bindings">> => {py_native_varargs, fun builtin_receive_match_bindings/1},
         <<"make_ref">> => fun pyrlang_actor:make_ref/0,
+        <<"call">> => {py_native_call, fun builtin_genserver_call/2},
+        <<"cast">> => {py_native_call, fun builtin_genserver_cast/2},
+        <<"reply">> => {py_native_call, fun builtin_genserver_reply/2},
+        <<"noreply">> => {py_native_call, fun builtin_genserver_noreply/2},
+        <<"stop">> => {py_native_call, fun builtin_genserver_stop/2},
         <<"link">> => fun pyrlang_actor:link/1,
         <<"unlink">> => fun pyrlang_actor:unlink/1,
         <<"monitor">> => fun pyrlang_actor:monitor/1,
@@ -3291,6 +3297,190 @@ bind_erlang_message_keyword_fields([], KwArgs, Attrs) ->
     case maps:to_list(KwArgs) of
         [] -> {ok, Attrs};
         [{Unknown, _Value} | _] -> {error, {unexpected_keyword_argument, Unknown}}
+    end.
+
+genserver_class() ->
+    Object = maps:get(<<"object">>, pyrlang_builtins:env()),
+    pyrlang_object:new_class(<<"GenServer">>, [Object], #{
+        <<"__module__">> => <<"erlang">>,
+        <<"start">> => genserver_classmethod(fun genserver_start/2),
+        <<"start_link">> => genserver_classmethod(fun genserver_start_link/2)
+    }).
+
+genserver_classmethod(Fun) ->
+    pyrlang_object:descriptor(
+        fun(_Obj, Class) -> {py_bound_method, {py_native_call, Fun}, Class} end,
+        undefined,
+        #{kind => classmethod, callable => {py_native_call, Fun}}
+    ).
+
+genserver_start([Class | Args], KwArgs) ->
+    genserver_start_common(Class, Args, KwArgs, false);
+genserver_start(Args, _KwArgs) ->
+    erlang:error({arity_error, {genserver_start, length(Args)}}).
+
+genserver_start_link([Class | Args], KwArgs) ->
+    genserver_start_common(Class, Args, KwArgs, true);
+genserver_start_link(Args, _KwArgs) ->
+    erlang:error({arity_error, {genserver_start_link, length(Args)}}).
+
+genserver_start_common(Class, Args, KwArgs0, Linked) ->
+    {Name, KwArgs} = take_kw_or_default(<<"name">>, unset, none, KwArgs0),
+    Pid =
+        case Linked of
+            true -> pyrlang_actor:spawn_link(fun genserver_boot/3, [Class, Args, KwArgs]);
+            false -> pyrlang_actor:spawn(fun genserver_boot/3, [Class, Args, KwArgs])
+        end,
+    ok = maybe_register_genserver(Name, Pid),
+    Pid.
+
+maybe_register_genserver(none, _Pid) ->
+    ok;
+maybe_register_genserver(Name, Pid) ->
+    true = pyrlang_actor:register(existing_atom_or_raise(Name), Pid),
+    ok.
+
+genserver_boot(Class, Args, KwArgs) ->
+    Server0 = pyrlang_object:instantiate(Class),
+    Server = genserver_init(Server0, Args, KwArgs),
+    genserver_loop(Server).
+
+genserver_init(Server, Args, KwArgs) ->
+    case genserver_get_callback(Server, <<"init">>) of
+        {ok, Init} ->
+            case pyrlang_eval:call(Init, {call_args, Args, KwArgs}) of
+                none -> Server;
+                Initialized -> Initialized
+            end;
+        error when Args =:= [], map_size(KwArgs) =:= 0 ->
+            Server;
+        error ->
+            erlang:error({attribute_error, <<"init">>})
+    end.
+
+genserver_loop(Server) ->
+    Message = pyrlang_actor:recv(),
+    case Message of
+        {From, Ref, Request} when is_pid(From), is_reference(Ref) ->
+            Result = genserver_call_required(Server, <<"handle_call">>, [Request, {From, Ref}]),
+            genserver_handle_call_result(Result, Server, From, Ref);
+        {pyrlang_genserver_cast, CastMessage} ->
+            Result = genserver_call_optional(Server, <<"handle_cast">>, [CastMessage], none),
+            genserver_handle_continue_result(Result, Server);
+        Info ->
+            Result = genserver_call_optional(Server, <<"handle_info">>, [Info], none),
+            genserver_handle_continue_result(Result, Server)
+    end.
+
+genserver_call_required(Server, Name, Args) ->
+    {ok, Callback} = genserver_get_callback(Server, Name),
+    pyrlang_eval:call(Callback, Args).
+
+genserver_call_optional(Server, Name, Args, Default) ->
+    case genserver_get_callback(Server, Name) of
+        {ok, Callback} -> pyrlang_eval:call(Callback, Args);
+        error -> Default
+    end.
+
+genserver_get_callback(Server, Name) ->
+    try pyrlang_object:get_attr(Server, Name) of
+        Callback -> {ok, Callback}
+    catch
+        error:{attribute_error, _Name} -> error
+    end.
+
+genserver_handle_call_result({pyrlang_genserver_reply, Value}, Server, From, Ref) ->
+    ok = pyrlang_actor:reply({From, Ref}, Value),
+    genserver_loop(Server);
+genserver_handle_call_result(pyrlang_genserver_noreply, Server, _From, _Ref) ->
+    genserver_loop(Server);
+genserver_handle_call_result({pyrlang_genserver_stop, Reason}, Server, _From, _Ref) ->
+    genserver_exit(Server, Reason);
+genserver_handle_call_result(Other, _Server, _From, _Ref) ->
+    erlang:error({bad_genserver_return, handle_call, Other}).
+
+genserver_handle_continue_result({pyrlang_genserver_stop, Reason}, Server) ->
+    genserver_exit(Server, Reason);
+genserver_handle_continue_result(_Other, Server) ->
+    genserver_loop(Server).
+
+genserver_exit(Server, Reason) ->
+    genserver_terminate(Server, Reason),
+    case Reason of
+        normal -> ok;
+        none -> ok;
+        _ -> erlang:exit(Reason)
+    end.
+
+genserver_terminate(Server, Reason) ->
+    case genserver_get_callback(Server, <<"terminate">>) of
+        {ok, Terminate} ->
+            _ = pyrlang_eval:call(Terminate, [Reason]),
+            ok;
+        error ->
+            ok
+    end.
+
+builtin_genserver_call([Target, Request], KwArgs) ->
+    builtin_genserver_call([Target, Request, unset], KwArgs);
+builtin_genserver_call([Target, Request, Timeout0], KwArgs0) ->
+    {Timeout, KwArgs} = take_kw_or_default(<<"timeout">>, Timeout0, 5000, KwArgs0),
+    case map_size(KwArgs) of
+        0 -> pyrlang_actor:call_monitored(resolve_process_target(Target), Request, call_timeout(Timeout));
+        _ -> erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+builtin_genserver_call(Args, _KwArgs) ->
+    erlang:error({arity_error, {genserver_call, length(Args)}}).
+
+builtin_genserver_cast([Target, Message], KwArgs) when map_size(KwArgs) =:= 0 ->
+    ok = pyrlang_actor:send(resolve_process_target(Target), {pyrlang_genserver_cast, Message}),
+    none;
+builtin_genserver_cast(Args, _KwArgs) ->
+    erlang:error({arity_error, {genserver_cast, length(Args)}}).
+
+builtin_genserver_reply([Value], KwArgs) when map_size(KwArgs) =:= 0 ->
+    {pyrlang_genserver_reply, Value};
+builtin_genserver_reply(Args, _KwArgs) ->
+    erlang:error({arity_error, {genserver_reply, length(Args)}}).
+
+builtin_genserver_noreply([], KwArgs) when map_size(KwArgs) =:= 0 ->
+    pyrlang_genserver_noreply;
+builtin_genserver_noreply(Args, _KwArgs) ->
+    erlang:error({arity_error, {genserver_noreply, length(Args)}}).
+
+builtin_genserver_stop(Args0, KwArgs0) ->
+    {ParsedArgs, ReasonFromArgs} =
+        case Args0 of
+            [] -> {ok, unset};
+            [Reason0] -> {ok, Reason0};
+            TooMany -> {{error, length(TooMany)}, unset}
+        end,
+    {Reason, KwArgs} = take_kw_or_default(<<"reason">>, ReasonFromArgs, normal, KwArgs0),
+    case {ParsedArgs, map_size(KwArgs)} of
+        {ok, 0} -> {pyrlang_genserver_stop, normalize_stop_reason(Reason)};
+        {{error, Arity}, _} -> erlang:error({arity_error, {genserver_stop, Arity}});
+        {ok, _} -> erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end.
+
+normalize_stop_reason(<<"normal">>) ->
+    normal;
+normalize_stop_reason(Reason) ->
+    Reason.
+
+call_timeout(unset) ->
+    5000;
+call_timeout(none) ->
+    5000;
+call_timeout(Timeout) ->
+    Timeout.
+
+resolve_process_target(Pid) when is_pid(Pid) ->
+    Pid;
+resolve_process_target(Target) ->
+    Atom = existing_atom_or_raise(Target),
+    case pyrlang_actor:whereis(Atom) of
+        Pid when is_pid(Pid) -> Pid;
+        undefined -> erlang:error({badarg, {unknown_process_name, Target}})
     end.
 
 builtin_spawn_call([Callable | Args], KwArgs) ->

@@ -785,6 +785,86 @@ builtin_erlang_pids_have_process_methods_test() ->
         "(msg[0] == 'got') + (msg[1] == 41) + (down[0] == atom('DOWN')) + (down[1] == ref) + (down[2] == pid) + (left == 'empty')\n",
     ?assertMatch({ok, 6, _Env}, pyrlang:run_string(Source)).
 
+builtin_erlang_genserver_call_cast_info_and_name_test() ->
+    pyrlang_heap:init(),
+    Name = pyrlang_genserver_counter_test,
+    _ = catch erlang:unregister(Name),
+    Source =
+        "import erlang as erl\n"
+        "class Counter(erl.GenServer):\n"
+        "    def init(self, start=0):\n"
+        "        self.n = start\n"
+        "        return self\n"
+        "    def handle_call(self, request, from_):\n"
+        "        match request:\n"
+        "            case 'inc':\n"
+        "                self.n += 1\n"
+        "                return erl.reply(self.n)\n"
+        "            case 'get':\n"
+        "                return erl.reply(self.n)\n"
+        "    def handle_cast(self, message):\n"
+        "        if message == 'add':\n"
+        "            self.n += 10\n"
+        "        return erl.noreply()\n"
+        "    def handle_info(self, message):\n"
+        "        if message == 'tick':\n"
+        "            self.n += 100\n"
+        "        return erl.noreply()\n"
+        "pid = Counter.start_link(1, name='pyrlang_genserver_counter_test')\n"
+        "a = erl.call(pid, 'inc', timeout=1000)\n"
+        "erl.cast('pyrlang_genserver_counter_test', 'add')\n"
+        "pid.send('tick')\n"
+        "b = erl.call('pyrlang_genserver_counter_test', 'get', timeout=1000)\n"
+        "result = a + b\n"
+        "pid.exit(erl.atom('normal'))\n"
+        "result\n",
+    ?assertMatch({ok, 114, _Env}, pyrlang:run_string(Source)),
+    _ = catch erlang:unregister(Name),
+    ok.
+
+builtin_erlang_genserver_crash_is_visible_to_monitor_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "import erlang as erl\n"
+        "class Boom(erl.GenServer):\n"
+        "    def handle_cast(self, message):\n"
+        "        raise RuntimeError('boom')\n"
+        "pid = Boom.start()\n"
+        "ref = pid.monitor()\n"
+        "erl.cast(pid, 'boom')\n"
+        "msg = erl.receive(timeout=1000)\n"
+        "(msg[0] == erl.atom('DOWN')) + (msg[1] == ref) + (msg[2] == pid)\n",
+    ?assertMatch({ok, 3, _Env}, pyrlang:run_string(Source)).
+
+builtin_erlang_genserver_handle_info_down_and_terminate_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "import erlang as erl\n"
+        "parent = erl.self()\n"
+        "class Watcher(erl.GenServer):\n"
+        "    def init(self):\n"
+        "        self.parent = parent\n"
+        "        def child():\n"
+        "            return 1\n"
+        "        pid, ref = erl.spawn_monitor(child)\n"
+        "        self.child = pid\n"
+        "        self.ref = ref\n"
+        "        return self\n"
+        "    def handle_info(self, message):\n"
+        "        if message[0] == erl.atom('DOWN'):\n"
+        "            self.parent.send(('down', message[1] == self.ref, message[2] == self.child))\n"
+        "        elif message == 'stop':\n"
+        "            return erl.stop()\n"
+        "        return erl.noreply()\n"
+        "    def terminate(self, reason):\n"
+        "        self.parent.send(('terminated', reason == erl.atom('normal')))\n"
+        "pid = Watcher.start()\n"
+        "down = erl.receive(timeout=1000)\n"
+        "pid.send('stop')\n"
+        "terminated = erl.receive(timeout=1000)\n"
+        "(down[0] == 'down') + down[1] + down[2] + (terminated[0] == 'terminated') + terminated[1]\n",
+    ?assertMatch({ok, 5, _Env}, pyrlang:run_string(Source)).
+
 builtin_os_environ_is_actor_local_mapping_test() ->
     pyrlang_heap:init(),
     Source =
