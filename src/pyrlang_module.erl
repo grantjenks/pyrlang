@@ -2234,6 +2234,8 @@ builtin_module(<<"erlang">>) ->
         <<"self">> => fun pyrlang_actor:self/0,
         <<"node">> => fun builtin_node/0,
         <<"nodes">> => fun builtin_nodes/0,
+        <<"connect_node">> => {py_native_call, fun builtin_connect_node/2},
+        <<"disconnect_node">> => {py_native_call, fun builtin_disconnect_node/2},
         <<"spawn">> => {py_native_call, fun builtin_spawn_call/2},
         <<"spawn_link">> => {py_native_call, fun builtin_spawn_link_call/2},
         <<"spawn_monitor">> => {py_native_call, fun builtin_spawn_monitor_call/2},
@@ -2267,7 +2269,7 @@ builtin_module(<<"erlang">>) ->
         <<"apply">> => {py_native_call, fun builtin_apply/2},
         <<"register">> => fun builtin_register/2,
         <<"unregister">> => fun builtin_unregister/1,
-        <<"whereis">> => fun builtin_whereis/1
+        <<"whereis">> => {py_native_call, fun builtin_whereis_call/2}
     }};
 builtin_module(<<"os">>) ->
     {ok,
@@ -3260,6 +3262,20 @@ builtin_node() ->
 builtin_nodes() ->
     pyrlang_heap:list([atom_to_binary(Node, utf8) || Node <- pyrlang_actor:nodes()]).
 
+builtin_connect_node([NodeValue], KwArgs) when map_size(KwArgs) =:= 0 ->
+    case pyrlang_actor:connect_node(node_atom(NodeValue)) of
+        true -> true;
+        _ -> false
+    end;
+builtin_connect_node(Args, _KwArgs) ->
+    erlang:error({arity_error, {connect_node, length(Args)}}).
+
+builtin_disconnect_node([NodeValue], KwArgs) when map_size(KwArgs) =:= 0 ->
+    _ = pyrlang_actor:disconnect_node(node_atom(NodeValue)),
+    none;
+builtin_disconnect_node(Args, _KwArgs) ->
+    erlang:error({arity_error, {disconnect_node, length(Args)}}).
+
 erlang_message_class(Name, Fields) ->
     Object = maps:get(<<"object">>, pyrlang_builtins:env()),
     Class = pyrlang_object:new_class(Name, [Object], #{
@@ -3590,23 +3606,105 @@ supervisor_strategy(Value) ->
         Other -> erlang:error({value_error, {strategy, Other}})
     end.
 
-builtin_spawn_call([Callable | Args], KwArgs) ->
-    pyrlang_actor:spawn(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+builtin_spawn_call([Callable | Args], KwArgs0) ->
+    {Node, KwArgs} = spawn_node(KwArgs0),
+    case Node of
+        none ->
+            pyrlang_actor:spawn(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+        RemoteNode ->
+            pyrlang_actor:spawn(
+                RemoteNode,
+                fun remote_spawned_py_callable/3,
+                [remote_callable_descriptor(Callable), Args, KwArgs]
+            )
+    end;
 builtin_spawn_call(Args, _KwArgs) ->
     erlang:error({arity_error, {spawn, length(Args)}}).
 
-builtin_spawn_link_call([Callable | Args], KwArgs) ->
-    pyrlang_actor:spawn_link(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+builtin_spawn_link_call([Callable | Args], KwArgs0) ->
+    {Node, KwArgs} = spawn_node(KwArgs0),
+    case Node of
+        none ->
+            pyrlang_actor:spawn_link(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+        RemoteNode ->
+            pyrlang_actor:spawn_link(
+                RemoteNode,
+                fun remote_spawned_py_callable/3,
+                [remote_callable_descriptor(Callable), Args, KwArgs]
+            )
+    end;
 builtin_spawn_link_call(Args, _KwArgs) ->
     erlang:error({arity_error, {spawn_link, length(Args)}}).
 
-builtin_spawn_monitor_call([Callable | Args], KwArgs) ->
-    pyrlang_actor:spawn_monitor(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+builtin_spawn_monitor_call([Callable | Args], KwArgs0) ->
+    {Node, KwArgs} = spawn_node(KwArgs0),
+    case Node of
+        none ->
+            pyrlang_actor:spawn_monitor(fun spawned_py_callable/3, [Callable, Args, KwArgs]);
+        RemoteNode ->
+            pyrlang_actor:spawn_monitor(
+                RemoteNode,
+                fun remote_spawned_py_callable/3,
+                [remote_callable_descriptor(Callable), Args, KwArgs]
+            )
+    end;
 builtin_spawn_monitor_call(Args, _KwArgs) ->
     erlang:error({arity_error, {spawn_monitor, length(Args)}}).
 
 spawned_py_callable(Callable, Args, KwArgs) ->
     pyrlang_eval:call(Callable, {call_args, Args, KwArgs}).
+
+remote_spawned_py_callable({py_module_callable, ModuleName, QualName}, Args, KwArgs) ->
+    Callable = resolve_module_qualname(pyrlang_module:load(ModuleName), QualName),
+    pyrlang_eval:call(Callable, {call_args, Args, KwArgs});
+remote_spawned_py_callable({py_erl_fun, Fun}, Args, KwArgs) ->
+    pyrlang_eval:call(Fun, {call_args, Args, KwArgs}).
+
+spawn_node(KwArgs) ->
+    case maps:take(<<"node">>, KwArgs) of
+        {none, Rest} -> {none, Rest};
+        {NodeValue, Rest} -> {node_atom(NodeValue), Rest};
+        error -> {none, KwArgs}
+    end.
+
+remote_callable_descriptor(Fun) when is_function(Fun) ->
+    {py_erl_fun, Fun};
+remote_callable_descriptor({py_bound_method, _Callable, _Self}) ->
+    remote_callable_error();
+remote_callable_descriptor(Callable) ->
+    try
+        ModuleName = normalize_name(pyrlang_object:get_attr(Callable, <<"__module__">>)),
+        QualName = normalize_name(pyrlang_object:get_attr(Callable, <<"__qualname__">>)),
+        case remote_module_callable(ModuleName, QualName) of
+            true -> {py_module_callable, ModuleName, QualName};
+            false -> remote_callable_error(ModuleName, QualName)
+        end
+    catch
+        _:_ ->
+            remote_callable_error()
+    end.
+
+remote_module_callable(<<"__main__">>, _QualName) ->
+    false;
+remote_module_callable(<<"builtins">>, _QualName) ->
+    false;
+remote_module_callable(_ModuleName, QualName) ->
+    binary:match(QualName, <<"<locals>">>) =:= nomatch andalso
+        binary:match(QualName, <<"<">>) =:= nomatch andalso
+        binary:match(QualName, <<".">>) =:= nomatch.
+
+remote_callable_error() ->
+    erlang:error({type_error, remote_spawn_requires_module_callable}).
+
+remote_callable_error(ModuleName, QualName) ->
+    erlang:error({type_error, {remote_spawn_requires_module_callable, ModuleName, QualName}}).
+
+resolve_module_qualname(ModuleRef, QualName) ->
+    lists:foldl(
+        fun(Attr, Value) -> pyrlang_object:get_attr(Value, Attr) end,
+        ModuleRef,
+        binary:split(QualName, <<".">>, [global])
+    ).
 
 builtin_send(Pid, Message) ->
     try
@@ -6070,7 +6168,16 @@ builtin_unregister(Name) ->
             none
     end.
 
-builtin_whereis(Name) ->
+builtin_whereis_call([Name], KwArgs0) ->
+    {Node, KwArgs} = take_kw_or_default(<<"node">>, unset, none, KwArgs0),
+    case map_size(KwArgs) of
+        0 -> builtin_whereis(Name, Node);
+        _ -> erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+builtin_whereis_call(Args, _KwArgs) ->
+    erlang:error({arity_error, {whereis, length(Args)}}).
+
+builtin_whereis(Name, none) ->
     case existing_atom(Name) of
         {ok, Atom} ->
             case pyrlang_actor:whereis(Atom) of
@@ -6079,6 +6186,11 @@ builtin_whereis(Name) ->
             end;
         error ->
             none
+    end;
+builtin_whereis(Name, NodeValue) ->
+    case pyrlang_actor:whereis(normalize_name(Name), node_atom(NodeValue)) of
+        undefined -> none;
+        Pid -> Pid
     end.
 
 existing_atom_or_raise(Value) ->
@@ -6101,6 +6213,9 @@ existing_atom(Value) ->
     catch
         error:badarg -> error
     end.
+
+node_atom(Value) ->
+    binary_to_atom(normalize_name(Value), utf8).
 
 to_erl_value(none) ->
     undefined;

@@ -721,6 +721,76 @@ builtin_erlang_node_and_nodes_are_string_surfaces_test() ->
         "(len(node()) > 0) + (len(nodes()) >= 0)\n",
     ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)).
 
+builtin_erlang_distribution_whereis_call_and_monitor_test() ->
+    pyrlang_heap:init(),
+    {Peer, Node} = start_distribution_peer(),
+    try
+        Name = <<"pyrlang_remote_echo">>,
+        _ = rpc:call(Node, erlang, binary_to_atom, [Name, utf8]),
+        RemoteSource =
+            "import erlang as erl\n"
+            "class Echo(erl.GenServer):\n"
+            "    def handle_call(self, request, from_):\n"
+            "        if request == 'ping':\n"
+            "            return erl.reply('pong')\n"
+            "        return erl.reply(request)\n"
+            "pid = Echo.start(name='pyrlang_remote_echo')\n"
+            "pid\n",
+        {ok, RemotePid, _RemoteEnv} = rpc:call(Node, pyrlang, run_string, [RemoteSource]),
+        ?assert(is_pid(RemotePid)),
+        NodeText = atom_to_list(Node),
+        Source = lists:flatten(
+            io_lib:format(
+                "import erlang as erl\n"
+                "node = '~s'\n"
+                "connected = erl.connect_node(node)\n"
+                "pid = erl.whereis('pyrlang_remote_echo', node=node)\n"
+                "reply = erl.call(pid, 'ping', timeout=1000)\n"
+                "ref = pid.monitor()\n"
+                "pid.exit('boom')\n"
+                "down = erl.receive(timeout=1000)\n"
+                "(connected == True) + (pid is not None) + (reply == 'pong') + (down[0] == erl.atom('DOWN')) + (down[1] == ref) + (down[2] == pid)\n",
+                [NodeText]
+            )
+        ),
+        ?assertMatch({ok, 6, _Env}, pyrlang:run_string(Source))
+    after
+        peer:stop(Peer)
+    end.
+
+builtin_erlang_remote_spawn_uses_module_callable_test() ->
+    pyrlang_heap:init(),
+    Dir = temp_dir(),
+    ok = file:make_dir(Dir),
+    ok = file:write_file(
+        filename:join(Dir, "dist_worker.py"),
+        <<"import erlang as erl\n"
+          "def report(parent):\n"
+          "    parent.send(('remote', erl.node()))\n">>
+    ),
+    {Peer, Node} = start_distribution_peer(),
+    try
+        ok = pyrlang:set_path([Dir | pyrlang_module:path()]),
+        true = rpc:call(Node, os, putenv, ["PYRLANGPATH", Dir]),
+        NodeText = atom_to_list(Node),
+        Source = lists:flatten(
+            io_lib:format(
+                "import erlang as erl\n"
+                "import dist_worker\n"
+                "node = '~s'\n"
+                "pid, ref = erl.spawn_monitor(dist_worker.report, erl.self(), node=node)\n"
+                "msg = erl.receive(timeout=1000)\n"
+                "down = erl.receive(timeout=1000)\n"
+                "(msg[0] == 'remote') + (msg[1] == node) + (down[0] == erl.atom('DOWN')) + (down[1] == ref) + (down[2] == pid)\n",
+                [NodeText]
+            )
+        ),
+        ?assertMatch({ok, 5, _Env}, pyrlang:run_string(Source))
+    after
+        peer:stop(Peer),
+        cleanup_dir(Dir)
+    end.
+
 builtin_erlang_system_message_wrappers_match_after_send_test() ->
     pyrlang_heap:init(),
     Source =
@@ -2185,6 +2255,39 @@ temp_dir() ->
             ])
         )
     ).
+
+start_distribution_peer() ->
+    ok = ensure_distribution_started(),
+    {ok, Cwd} = file:get_cwd(),
+    Ebin = filename:join(Cwd, "ebin"),
+    Name = list_to_atom(
+        lists:flatten(
+            io_lib:format("pyrlang_dist_peer_~p", [erlang:unique_integer([positive])])
+        )
+    ),
+    {ok, Peer, Node} = peer:start_link(#{name => Name, args => ["-pa", Ebin]}),
+    pong = net_adm:ping(Node),
+    {Peer, Node}.
+
+ensure_distribution_started() ->
+    _ = os:cmd("epmd -daemon"),
+    case node() of
+        nonode@nohost ->
+            Name = list_to_atom(
+                lists:flatten(
+                    io_lib:format("pyrlang_dist_client_~p", [
+                        erlang:unique_integer([positive])
+                    ])
+                )
+            ),
+            case net_kernel:start([Name, shortnames]) of
+                {ok, _Pid} -> ok;
+                {error, {already_started, _Pid}} -> ok;
+                {error, Reason} -> erlang:error({distribution_start_failed, Reason})
+            end;
+        _Node ->
+            ok
+    end.
 
 cleanup_dir(Dir) ->
     case file:list_dir(Dir) of

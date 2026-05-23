@@ -6,10 +6,13 @@
     {no_auto_import, [
         spawn/1,
         spawn/2,
+        spawn/3,
         spawn_link/1,
         spawn_link/2,
+        spawn_link/3,
         spawn_monitor/1,
         spawn_monitor/2,
+        spawn_monitor/3,
         self/0,
         make_ref/0,
         register/2,
@@ -27,10 +30,14 @@
 -export([
     spawn/1,
     spawn/2,
+    spawn/3,
     spawn_link/1,
     spawn_link/2,
+    spawn_link/3,
     spawn_monitor/1,
     spawn_monitor/2,
+    spawn_monitor/3,
+    remote_boot/2,
     self/0,
     make_ref/0,
     send/2,
@@ -54,9 +61,13 @@
     exit/2,
     register/2,
     unregister/1,
+    connect_node/1,
+    disconnect_node/1,
     node/0,
     nodes/0,
-    whereis/1
+    whereis/1,
+    whereis/2,
+    whereis_existing_name/1
 ]).
 
 -spec spawn(fun()) -> pid().
@@ -69,6 +80,12 @@ spawn(Fun, Args) when is_function(Fun), is_list(Args) ->
     WireArgs = pyrlang_send:export(Args),
     erlang:spawn(fun() -> boot(Fun, WireArgs) end).
 
+-spec spawn(node(), fun(), [term()]) -> pid().
+spawn(Node, Fun, Args) when is_atom(Node), is_function(Fun), is_list(Args) ->
+    pyrlang_heap:ensure(),
+    WireArgs = pyrlang_send:export(Args),
+    erlang:spawn(Node, ?MODULE, remote_boot, [Fun, WireArgs]).
+
 -spec spawn_link(fun()) -> pid().
 spawn_link(Fun) ->
     spawn_link(Fun, []).
@@ -78,6 +95,12 @@ spawn_link(Fun, Args) when is_function(Fun), is_list(Args) ->
     pyrlang_heap:ensure(),
     WireArgs = pyrlang_send:export(Args),
     erlang:spawn_link(fun() -> boot(Fun, WireArgs) end).
+
+-spec spawn_link(node(), fun(), [term()]) -> pid().
+spawn_link(Node, Fun, Args) when is_atom(Node), is_function(Fun), is_list(Args) ->
+    pyrlang_heap:ensure(),
+    WireArgs = pyrlang_send:export(Args),
+    erlang:spawn_link(Node, ?MODULE, remote_boot, [Fun, WireArgs]).
 
 -spec spawn_monitor(fun()) -> {pid(), reference()}.
 spawn_monitor(Fun) ->
@@ -89,11 +112,20 @@ spawn_monitor(Fun, Args) when is_function(Fun), is_list(Args) ->
     WireArgs = pyrlang_send:export(Args),
     erlang:spawn_monitor(fun() -> boot(Fun, WireArgs) end).
 
+-spec spawn_monitor(node(), fun(), [term()]) -> {pid(), reference()}.
+spawn_monitor(Node, Fun, Args) when is_atom(Node), is_function(Fun), is_list(Args) ->
+    pyrlang_heap:ensure(),
+    WireArgs = pyrlang_send:export(Args),
+    erlang:spawn_monitor(Node, ?MODULE, remote_boot, [Fun, WireArgs]).
+
 boot(Fun, WireArgs) ->
     pyrlang_heap:init(),
     erlang:put(?PY_ACTOR_KEY, true),
     Args = pyrlang_send:import(WireArgs),
     apply(Fun, Args).
+
+remote_boot(Fun, WireArgs) ->
+    boot(Fun, WireArgs).
 
 -spec self() -> pid().
 self() ->
@@ -214,6 +246,14 @@ register(Name, Pid) ->
 unregister(Name) ->
     erlang:unregister(Name).
 
+-spec connect_node(node()) -> boolean() | ignored.
+connect_node(Node) ->
+    net_kernel:connect_node(Node).
+
+-spec disconnect_node(node()) -> boolean() | ignored.
+disconnect_node(Node) ->
+    erlang:disconnect_node(Node).
+
 -spec node() -> atom().
 node() ->
     erlang:node().
@@ -225,6 +265,22 @@ nodes() ->
 -spec whereis(atom()) -> pid() | undefined.
 whereis(Name) ->
     erlang:whereis(Name).
+
+-spec whereis(binary(), node()) -> pid() | undefined.
+whereis(Name, Node) when is_binary(Name), is_atom(Node) ->
+    case rpc:call(Node, ?MODULE, whereis_existing_name, [Name]) of
+        Pid when is_pid(Pid) -> Pid;
+        undefined -> undefined;
+        {badrpc, _Reason} -> undefined
+    end.
+
+-spec whereis_existing_name(binary()) -> pid() | undefined.
+whereis_existing_name(Name) ->
+    try erlang:whereis(binary_to_existing_atom(Name, utf8)) of
+        Pid -> Pid
+    catch
+        error:badarg -> undefined
+    end.
 
 wait_monitored_reply(Ref, MonitorRef, Pid, Deadline, Stashed) ->
     Timeout = remaining(Deadline),
