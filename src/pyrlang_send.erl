@@ -55,12 +55,31 @@ export_value(Value, State) when is_reference(Value) ->
     {{reference, Value}, State};
 export_value(Value, State) when is_function(Value) ->
     {{erl_fun, Value}, State};
+export_value({py_function, Params, Body, Env}, State) ->
+    export_tuple({py_function, Params, Body, sendable_function_env(Env)}, 4, 1, [], State);
+export_value({py_function, Params, Body, Env, IsGenerator}, State) ->
+    export_tuple(
+        {py_function, Params, Body, sendable_function_env(Env), IsGenerator}, 5, 1, [], State
+    );
+export_value({py_function, Params, Body, Env, IsGenerator, OwnerClass}, State) ->
+    export_tuple(
+        {py_function, Params, Body, sendable_function_env(Env), IsGenerator, OwnerClass},
+        6,
+        1,
+        [],
+        State
+    );
 export_value(Value, State) when is_tuple(Value) ->
     export_tuple(Value, tuple_size(Value), 1, [], State);
 export_value(Value, State) when is_list(Value) ->
     export_list(Value, [], State);
 export_value(Value, State) when is_map(Value) ->
     export_map(maps:to_list(Value), [], State).
+
+sendable_function_env(Env) when is_map(Env) ->
+    maps:without([<<"__loader__">>, <<"__spec__">>], Env);
+sendable_function_env(Env) ->
+    Env.
 
 export_object_data(list, Items, State) ->
     export_list(Items, [], State);

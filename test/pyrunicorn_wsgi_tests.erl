@@ -511,6 +511,47 @@ minimal_django_style_middleware_chain_test() ->
     ),
     cleanup_tree(Dir).
 
+mnesia_sse_demo_posts_and_replays_test() ->
+    cleanup_demo_registrations(),
+    pyrlang_heap:init(),
+    {ok, Cwd} = file:get_cwd(),
+    Examples = filename:join(Cwd, "examples"),
+    Unique = integer_to_list(erlang:unique_integer([positive])),
+    MnesiaDir = filename:join("/tmp", "pyrlang_mnesia_sse_demo_" ++ Unique),
+    OldPath = pyrlang_module:path(),
+    try
+        setup_demo_mnesia_dir(MnesiaDir),
+        ok = pyrlang:set_path([Examples | OldPath]),
+        {PostStatus, _PostHeaders, PostBody} = pyrunicorn_wsgi:call_app(
+            <<"mnesia_sse_bus:application">>,
+            <<"POST">>,
+            <<"/messages">>,
+            [],
+            <<"hello from test">>
+        ),
+        {EventStatus, EventHeaders, EventBody} = pyrunicorn_wsgi:call_app(
+            <<"mnesia_sse_bus:application">>,
+            <<"GET">>,
+            <<"/events?last=0">>,
+            [],
+            <<"">>
+        ),
+        Body = iolist_to_binary(EventBody),
+        ?assertEqual(<<"201 Created">>, PostStatus),
+        ?assertEqual([<<"1">>, <<"\n">>], PostBody),
+        ?assertEqual(<<"200 OK">>, EventStatus),
+        ?assert(lists:member({<<"content-type">>, <<"text/event-stream">>}, EventHeaders)),
+        ?assert(binary:match(Body, <<"id: 1">>) =/= nomatch),
+        ?assert(binary:match(Body, <<"data: hello from test">>) =/= nomatch)
+    after
+        stop_demo_supervisor(),
+        cleanup_demo_registrations(),
+        _ = catch mnesia:stop(),
+        wait_demo_mnesia_stopped(50),
+        ok = pyrlang:set_path(OldPath),
+        cleanup_tree(MnesiaDir)
+    end.
+
 write_wsgi_app() ->
     Source = <<
         "def application(environ, start_response):\n",
@@ -647,6 +688,66 @@ make_dir(Dir) ->
 
 write_file(Path, Source) ->
     file:write_file(Path, Source).
+
+setup_demo_mnesia_dir(Dir) ->
+    _ = catch mnesia:stop(),
+    wait_demo_mnesia_stopped(50),
+    cleanup_tree(Dir),
+    ok = application:set_env(mnesia, dir, Dir).
+
+wait_demo_mnesia_stopped(0) ->
+    ok;
+wait_demo_mnesia_stopped(Attempts) ->
+    case catch mnesia:system_info(is_running) of
+        no ->
+            ok;
+        stopped ->
+            ok;
+        {'EXIT', _Reason} ->
+            ok;
+        _Other ->
+            timer:sleep(20),
+            wait_demo_mnesia_stopped(Attempts - 1)
+    end.
+
+stop_demo_supervisor() ->
+    try
+        Module = pyrlang_module:load(<<"mnesia_sse_bus">>),
+        Sup = pyrlang_module:get_attr(Module, <<"_SUPERVISOR">>),
+        case is_pid(Sup) andalso erlang:is_process_alive(Sup) of
+            true ->
+                _ = catch pyrlang_supervisor:stop(Sup),
+                ok;
+            false ->
+                ok
+        end
+    catch
+        _:_ -> ok
+    end.
+
+cleanup_demo_registrations() ->
+    cleanup_registered_demo_process(sse_bus),
+    cleanup_registered_demo_process(sse_table_subscriber).
+
+cleanup_registered_demo_process(Name) ->
+    case erlang:whereis(Name) of
+        undefined ->
+            ok;
+        Pid ->
+            erlang:exit(Pid, kill),
+            wait_registered_demo_process(Name, Pid, 20)
+    end.
+
+wait_registered_demo_process(_Name, _Pid, 0) ->
+    ok;
+wait_registered_demo_process(Name, Pid, Attempts) ->
+    case erlang:whereis(Name) of
+        Pid ->
+            timer:sleep(10),
+            wait_registered_demo_process(Name, Pid, Attempts - 1);
+        _Other ->
+            ok
+    end.
 
 cleanup_tree(Dir) ->
     case file:list_dir(Dir) of

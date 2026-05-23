@@ -13,6 +13,7 @@ Current repository contents:
 - `src/`: BEAM-native Erlang runtime modules.
 - `test/`: EUnit tests for the current runtime slice.
 - `bin/`: BEAM-native escript entrypoints for `pyrlang` and `pyrunicorn`.
+- `examples/`: runnable Pyrlang source demos.
 - `include/`: shared Erlang definitions.
 - `Makefile`: plain `erlc`/`erl` build and test entrypoint.
 
@@ -57,7 +58,9 @@ Implemented foundation:
 - Generator objects, the user-visible `__iter__`/`__next__` protocol, and
   source-level mutable list/dict operations, including `iter`, `list`, `tuple`,
   `dict`, and `set` constructors.
-- One-for-one supervisor foundation.
+- Source-level `erlang` concurrency surface: process handles, `GenServer`,
+  OTP-shaped supervisors, distribution helpers, and an `erlang.mnesia` proxy
+  module.
 - Actor-backed SQLite access through an Erlang port to `sqlite3`, with
   connection-scoped transactions, DB-API connection/cursor objects marked as
   actor-local resources, and connection actor crashes mapped to DB-API
@@ -128,23 +131,27 @@ ref = erl.monitor(pid)
 down_msg = erl.receive(timeout=1000)
 ```
 
-The higher-level source supervisor surface is the planned OTP-shaped layer over
-the existing one-for-one supervisor foundation:
+Supervisors restart source-level children according to child specs:
 
 ```python
 import erlang as erl
 
-def worker():
-    while True:
-        msg = erl.receive()
-        if msg == "stop":
-            return
+class Worker(erl.GenServer):
+    def init(self):
+        self.seen = 0
+        return self
 
-sup = erl.supervisor.start([
-    erl.supervisor.child("worker", worker, [], restart="permanent"),
-])
-children = erl.supervisor.which_children(sup)
+    def handle_call(self, request, from_):
+        self.seen += 1
+        return erl.reply(self.seen)
+
+child = erl.child("worker", start=Worker.start_link, restart="permanent")
+sup = erl.supervise(children=[child], strategy="one_for_one")
+children = erl.which_children(sup)
 ```
+
+The `examples/mnesia_sse_bus.py` demo combines `GenServer`, supervision,
+Mnesia table events, and Pyrunicorn WSGI into a small durable SSE message bus.
 
 The `erlang` module is a Pyrlang builtin/proxy module for BEAM runtime
 concepts. It is imported with ordinary Python syntax, but it is not a CPython

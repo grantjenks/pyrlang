@@ -3349,23 +3349,53 @@ genserver_start_link(Args, _KwArgs) ->
 
 genserver_start_common(Class, Args, KwArgs0, Linked) ->
     {Name, KwArgs} = take_kw_or_default(<<"name">>, unset, none, KwArgs0),
+    Parent = erlang:self(),
+    Ref = erlang:make_ref(),
     Pid =
         case Linked of
-            true -> pyrlang_actor:spawn_link(fun genserver_boot/3, [Class, Args, KwArgs]);
-            false -> pyrlang_actor:spawn(fun genserver_boot/3, [Class, Args, KwArgs])
+            true -> pyrlang_actor:spawn_link(fun genserver_boot/5, [Class, Args, KwArgs, Parent, Ref]);
+            false -> pyrlang_actor:spawn(fun genserver_boot/5, [Class, Args, KwArgs, Parent, Ref])
         end,
-    ok = maybe_register_genserver(Name, Pid),
-    Pid.
+    MonitorRef = erlang:monitor(process, Pid),
+    receive
+        {pyrlang_genserver_started, Ref, Pid} ->
+            erlang:demonitor(MonitorRef, [flush]),
+            try
+                ok = maybe_register_genserver(Name, Pid),
+                Pid
+            catch
+                Class0:Reason0:Stack0 ->
+                    erlang:exit(Pid, kill),
+                    erlang:raise(Class0, Reason0, Stack0)
+            end;
+        {'DOWN', MonitorRef, process, Pid, Reason} ->
+            erlang:error({genserver_start_failed, Reason})
+    after 5000 ->
+        erlang:demonitor(MonitorRef, [flush]),
+        erlang:exit(Pid, kill),
+        erlang:error({genserver_start_timeout, Class})
+    end.
 
 maybe_register_genserver(none, _Pid) ->
     ok;
 maybe_register_genserver(Name, Pid) ->
-    true = pyrlang_actor:register(existing_atom_or_raise(Name), Pid),
-    ok.
+    Atom = existing_atom_or_raise(Name),
+    case {pyrlang_actor:whereis(Atom), erlang:is_process_alive(Pid)} of
+        {undefined, true} ->
+            true = pyrlang_actor:register(Atom, Pid),
+            ok;
+        {Pid, true} ->
+            ok;
+        {undefined, false} ->
+            erlang:error({genserver_register_dead_pid, Name, Pid});
+        {ExistingPid, _Alive} ->
+            erlang:error({genserver_name_already_registered, Name, ExistingPid})
+    end.
 
-genserver_boot(Class, Args, KwArgs) ->
+genserver_boot(Class, Args, KwArgs, Parent, Ref) ->
     Server0 = pyrlang_object:instantiate(Class),
     Server = genserver_init(Server0, Args, KwArgs),
+    Parent ! {pyrlang_genserver_started, Ref, erlang:self()},
     genserver_loop(Server).
 
 genserver_init(Server, Args, KwArgs) ->

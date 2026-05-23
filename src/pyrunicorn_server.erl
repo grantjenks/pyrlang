@@ -20,8 +20,19 @@ start(App, Options) when is_map(Options) ->
 
 -spec stop(pid()) -> ok.
 stop(Pid) ->
-    Pid ! stop,
-    ok.
+    Ref = erlang:make_ref(),
+    MonitorRef = erlang:monitor(process, Pid),
+    Pid ! {stop, erlang:self(), Ref},
+    receive
+        {pyrunicorn_server_stopped, Ref} ->
+            erlang:demonitor(MonitorRef, [flush]),
+            ok;
+        {'DOWN', MonitorRef, process, Pid, _Reason} ->
+            ok
+    after 5000 ->
+        erlang:demonitor(MonitorRef, [flush]),
+        erlang:error(timeout)
+    end.
 
 -spec workers(pid()) -> [pid()].
 workers(Pid) ->
@@ -101,6 +112,10 @@ accept_loop(State = #{listen := Listen, workers := Workers, next := NextWorker})
         stop ->
             stop_workers(Workers),
             gen_tcp:close(Listen);
+        {stop, From, Ref} ->
+            stop_workers(Workers),
+            gen_tcp:close(Listen),
+            From ! {pyrunicorn_server_stopped, Ref};
         {pyrunicorn_server_call, From, Ref, workers} ->
             From ! {pyrunicorn_server_reply, Ref, worker_pids(Workers)},
             accept_loop(State);
@@ -128,12 +143,23 @@ worker_pids(Workers) ->
 
 stop_workers(Workers) ->
     lists:foreach(
-        fun(#{pid := Pid, ref := Ref}) ->
-            erlang:demonitor(Ref, [flush]),
+        fun(#{pid := Pid}) ->
             ok = pyrlang_actor:send(Pid, stop)
         end,
         Workers
-    ).
+    ),
+    wait_workers([Ref || #{ref := Ref} <- Workers]).
+
+wait_workers([]) ->
+    ok;
+wait_workers([Ref | Rest]) ->
+    receive
+        {'DOWN', Ref, process, _Pid, _Reason} ->
+            wait_workers(Rest)
+    after 1000 ->
+        erlang:demonitor(Ref, [flush]),
+        wait_workers(Rest)
+    end.
 
 restart_worker(MonitorRef, Pid, State = #{app := App, options := Options, workers := Workers}) ->
     case replace_worker(Workers, MonitorRef, Pid, App, Options) of

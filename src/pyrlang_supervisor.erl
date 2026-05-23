@@ -36,11 +36,32 @@ child_call(Id, Start, Args, KwArgs, Restart) when is_list(Args), is_map(KwArgs) 
 
 -spec start([child_spec()] | map()) -> pid().
 start(Config) ->
-    pyrlang_actor:spawn(fun init/1, [Config]).
+    start_common(Config, false).
 
 -spec start_link([child_spec()] | map()) -> pid().
 start_link(Config) ->
-    pyrlang_actor:spawn_link(fun init/1, [Config]).
+    start_common(Config, true).
+
+start_common(Config, Linked) ->
+    Parent = erlang:self(),
+    Ref = erlang:make_ref(),
+    Pid =
+        case Linked of
+            true -> pyrlang_actor:spawn_link(fun init/3, [Parent, Ref, Config]);
+            false -> pyrlang_actor:spawn(fun init/3, [Parent, Ref, Config])
+        end,
+    MonitorRef = erlang:monitor(process, Pid),
+    receive
+        {pyrlang_supervisor_started, Ref, Pid} ->
+            erlang:demonitor(MonitorRef, [flush]),
+            Pid;
+        {'DOWN', MonitorRef, process, Pid, Reason} ->
+            erlang:error({supervisor_start_failed, Reason})
+    after 5000 ->
+        erlang:demonitor(MonitorRef, [flush]),
+        erlang:exit(Pid, kill),
+        erlang:error({supervisor_start_timeout, Config})
+    end.
 
 -spec which_children(pid()) -> [{term(), pid(), restart()}].
 which_children(Sup) ->
@@ -67,7 +88,7 @@ request(Sup, Request) ->
         erlang:error(timeout)
     end.
 
-init(Config0) ->
+init(Parent, StartRef, Config0) ->
     erlang:process_flag(trap_exit, true),
     Config = normalize_config(Config0),
     Specs = maps:get(children, Config),
@@ -84,6 +105,7 @@ init(Config0) ->
         refs => #{}
     },
     State = lists:foldl(fun(Id, Acc) -> start_child_id(Id, Acc) end, State0, Order),
+    Parent ! {pyrlang_supervisor_started, StartRef, erlang:self()},
     loop(State).
 
 loop(State) ->
