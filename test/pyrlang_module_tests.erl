@@ -865,6 +865,34 @@ builtin_erlang_genserver_handle_info_down_and_terminate_test() ->
         "(down[0] == 'down') + down[1] + down[2] + (terminated[0] == 'terminated') + terminated[1]\n",
     ?assertMatch({ok, 5, _Env}, pyrlang:run_string(Source)).
 
+builtin_erlang_supervise_restarts_source_children_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "import erlang as erl\n"
+        "parent = erl.self()\n"
+        "class Worker(erl.GenServer):\n"
+        "    def init(self, label):\n"
+        "        self.label = label\n"
+        "        parent.send(('started', label, erl.self()))\n"
+        "        return self\n"
+        "permanent = erl.child('permanent', start=Worker.start_link, args=['permanent'], restart='permanent')\n"
+        "temporary = erl.child('temporary', start=Worker.start_link, args=['temporary'], restart='temporary')\n"
+        "sup = erl.supervise(children=[permanent, temporary], max_restarts=5, max_seconds=5)\n"
+        "first = erl.receive(timeout=1000)\n"
+        "second = erl.receive(timeout=1000)\n"
+        "pids = {}\n"
+        "for child in erl.which_children(sup):\n"
+        "    pids[child[0]] = child[1]\n"
+        "pids['permanent'].exit('boom')\n"
+        "restart = erl.receive(timeout=1000)\n"
+        "pids['temporary'].exit('boom')\n"
+        "no_restart = erl.receive(timeout=100, default='empty')\n"
+        "children = erl.which_children(sup)\n"
+        "result = (first[0] == 'started') + (second[0] == 'started') + (restart[1] == 'permanent') + (restart[2] != pids['permanent']) + (no_restart == 'empty') + (len(children) == 1)\n"
+        "sup.exit(erl.atom('normal'))\n"
+        "result\n",
+    ?assertMatch({ok, 6, _Env}, pyrlang:run_string(Source)).
+
 builtin_os_environ_is_actor_local_mapping_test() ->
     pyrlang_heap:init(),
     Source =

@@ -2248,6 +2248,11 @@ builtin_module(<<"erlang">>) ->
         <<"reply">> => {py_native_call, fun builtin_genserver_reply/2},
         <<"noreply">> => {py_native_call, fun builtin_genserver_noreply/2},
         <<"stop">> => {py_native_call, fun builtin_genserver_stop/2},
+        <<"child">> => {py_native_call, fun builtin_supervisor_child/2},
+        <<"supervise">> => {py_native_call, fun builtin_supervise/2},
+        <<"which_children">> => {py_native_call, fun builtin_which_children/2},
+        <<"stop_child">> => {py_native_call, fun builtin_stop_child/2},
+        <<"restart_child">> => {py_native_call, fun builtin_restart_child/2},
         <<"link">> => fun pyrlang_actor:link/1,
         <<"unlink">> => fun pyrlang_actor:unlink/1,
         <<"monitor">> => fun pyrlang_actor:monitor/1,
@@ -3481,6 +3486,108 @@ resolve_process_target(Target) ->
     case pyrlang_actor:whereis(Atom) of
         Pid when is_pid(Pid) -> Pid;
         undefined -> erlang:error({badarg, {unknown_process_name, Target}})
+    end.
+
+builtin_supervisor_child([Id], KwArgs) ->
+    builtin_supervisor_child([Id, unset], KwArgs);
+builtin_supervisor_child([Id, StartFromArgs], KwArgs0) ->
+    {Start, KwArgs1} = take_kw_or_required(<<"start">>, StartFromArgs, KwArgs0),
+    {ArgsValue, KwArgs2} = take_kw_or_default(<<"args">>, unset, none, KwArgs1),
+    {CallKwArgsValue, KwArgs3} = take_kw_or_default(<<"kwargs">>, unset, none, KwArgs2),
+    {Name, KwArgs4} = take_kw_or_default(<<"name">>, unset, none, KwArgs3),
+    {RestartValue, KwArgs} = take_kw_or_default(
+        <<"restart">>, unset, <<"permanent">>, KwArgs4
+    ),
+    case map_size(KwArgs) of
+        0 ->
+            Args = supervisor_args(ArgsValue),
+            CallKwArgs = supervisor_child_kwargs(Name, supervisor_kwargs(CallKwArgsValue)),
+            pyrlang_supervisor:child_call(
+                Id, Start, Args, CallKwArgs, supervisor_restart(RestartValue)
+            );
+        _ ->
+            erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+builtin_supervisor_child(Args, _KwArgs) ->
+    erlang:error({arity_error, {supervisor_child, length(Args)}}).
+
+builtin_supervise([], KwArgs) ->
+    builtin_supervise([unset], KwArgs);
+builtin_supervise([ChildrenFromArgs], KwArgs0) ->
+    {ChildrenValue, KwArgs1} = take_kw_or_required(<<"children">>, ChildrenFromArgs, KwArgs0),
+    {StrategyValue, KwArgs2} = take_kw_or_default(
+        <<"strategy">>, unset, <<"one_for_one">>, KwArgs1
+    ),
+    {MaxRestarts, KwArgs3} = take_kw_or_default(<<"max_restarts">>, unset, 3, KwArgs2),
+    {MaxSeconds, KwArgs} = take_kw_or_default(<<"max_seconds">>, unset, 5, KwArgs3),
+    case map_size(KwArgs) of
+        0 ->
+            pyrlang_supervisor:start(#{
+                strategy => supervisor_strategy(StrategyValue),
+                max_restarts => MaxRestarts,
+                max_seconds => MaxSeconds,
+                children => pyrlang_iter:values(ChildrenValue)
+            });
+        _ ->
+            erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+builtin_supervise(Args, _KwArgs) ->
+    erlang:error({arity_error, {supervise, length(Args)}}).
+
+builtin_which_children([Sup], KwArgs) when map_size(KwArgs) =:= 0 ->
+    pyrlang_heap:list(pyrlang_supervisor:which_children(Sup));
+builtin_which_children(Args, _KwArgs) ->
+    erlang:error({arity_error, {which_children, length(Args)}}).
+
+builtin_stop_child([Sup, Id], KwArgs) when map_size(KwArgs) =:= 0 ->
+    pyrlang_supervisor:stop_child(Sup, Id);
+builtin_stop_child(Args, _KwArgs) ->
+    erlang:error({arity_error, {stop_child, length(Args)}}).
+
+builtin_restart_child([Sup, Id], KwArgs) when map_size(KwArgs) =:= 0 ->
+    pyrlang_supervisor:restart_child(Sup, Id);
+builtin_restart_child(Args, _KwArgs) ->
+    erlang:error({arity_error, {restart_child, length(Args)}}).
+
+supervisor_args(none) ->
+    [];
+supervisor_args(Value) ->
+    pyrlang_iter:values(Value).
+
+supervisor_kwargs(none) ->
+    #{};
+supervisor_kwargs(Value) when is_map(Value) ->
+    Value;
+supervisor_kwargs({py_ref, _} = Ref) ->
+    case pyrlang_heap:type(Ref) of
+        dict -> maps:from_list(pyrlang_heap:dict_items(Ref));
+        _ -> erlang:error({type_error, {supervisor_kwargs, Ref}})
+    end;
+supervisor_kwargs(Value) ->
+    erlang:error({type_error, {supervisor_kwargs, Value}}).
+
+supervisor_child_kwargs(none, KwArgs) ->
+    KwArgs;
+supervisor_child_kwargs(Name, KwArgs) ->
+    case maps:is_key(<<"name">>, KwArgs) of
+        true -> erlang:error({type_error, {multiple_values_for_argument, <<"name">>}});
+        false -> KwArgs#{<<"name">> => Name}
+    end.
+
+supervisor_restart(Value) ->
+    case normalize_name(Value) of
+        <<"permanent">> -> permanent;
+        <<"temporary">> -> temporary;
+        <<"transient">> -> transient;
+        Other -> erlang:error({value_error, {restart, Other}})
+    end.
+
+supervisor_strategy(Value) ->
+    case normalize_name(Value) of
+        <<"one_for_one">> -> one_for_one;
+        <<"one_for_all">> -> one_for_all;
+        <<"rest_for_one">> -> rest_for_one;
+        Other -> erlang:error({value_error, {strategy, Other}})
     end.
 
 builtin_spawn_call([Callable | Args], KwArgs) ->
