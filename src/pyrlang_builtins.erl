@@ -42,7 +42,9 @@ env() ->
         <<"Ellipsis">> => ellipsis,
         <<"NotImplemented">> => not_implemented,
         <<"BaseException">> => pyrlang_exception:type(<<"BaseException">>),
+        <<"BaseExceptionGroup">> => pyrlang_exception:type(<<"BaseExceptionGroup">>),
         <<"Exception">> => pyrlang_exception:type(<<"Exception">>),
+        <<"ExceptionGroup">> => pyrlang_exception:type(<<"ExceptionGroup">>),
         <<"ArithmeticError">> => pyrlang_exception:type(<<"ArithmeticError">>),
         <<"AssertionError">> => pyrlang_exception:type(<<"AssertionError">>),
         <<"BlockingIOError">> => pyrlang_exception:type(<<"BlockingIOError">>),
@@ -117,11 +119,13 @@ env() ->
         ),
         <<"callable">> => fun builtin_callable/1,
         <<"chr">> => fun builtin_chr/1,
+        <<"compile">> => {py_native_varargs, fun builtin_compile/1},
         <<"delattr">> => fun builtin_delattr/2,
         <<"dict">> => builtin_type_class(<<"dict">>, {py_native_call, fun builtin_dict_call/2}),
         <<"divmod">> => fun builtin_divmod/2,
         <<"enumerate">> => {py_native_call, fun builtin_enumerate/2},
         <<"eval">> => {py_native_varargs, fun builtin_eval/1},
+        <<"exec">> => {py_native_varargs, fun builtin_exec/1},
         <<"filter">> => {py_native_varargs, fun builtin_filter/1},
         <<"float">> => builtin_type_class(<<"float">>, {py_native_varargs, fun builtin_float/1}),
         <<"format">> => {py_native_varargs, fun builtin_format/1},
@@ -2766,6 +2770,91 @@ builtin_eval([Source, Globals, Locals]) ->
     end;
 builtin_eval(Args) ->
     erlang:error({arity_error, {eval, length(Args)}}).
+
+builtin_compile([Source, Filename, Mode]) ->
+    builtin_compile([Source, Filename, Mode, 0, false, -1]);
+builtin_compile([Source, Filename, Mode, Flags]) ->
+    builtin_compile([Source, Filename, Mode, Flags, false, -1]);
+builtin_compile([Source, Filename, Mode, Flags, DontInherit]) ->
+    builtin_compile([Source, Filename, Mode, Flags, DontInherit, -1]);
+builtin_compile([Source, Filename, Mode, _Flags, _DontInherit, _Optimize]) ->
+    {py_compiled, normalize_name(Source), normalize_name(Filename), normalize_name(Mode)};
+builtin_compile(Args) ->
+    erlang:error({arity_error, {compile, length(Args)}}).
+
+builtin_exec([Code]) ->
+    exec_code(Code, pyrlang_heap:dict([]));
+builtin_exec([Code, Globals]) ->
+    exec_code(Code, Globals);
+builtin_exec([Code, Globals, _Locals]) ->
+    exec_code(Code, Globals);
+builtin_exec(Args) ->
+    erlang:error({arity_error, {exec, length(Args)}}).
+
+exec_code({py_compiled, Source, _Filename, <<"single">>}, Globals) ->
+    Env0 = exec_env(Globals),
+    case pyrlang_parser:parse_expr(Source) of
+        {ok, Expr} ->
+            {Value, Env1} = pyrlang_eval:eval_expr(Expr, Env0),
+            case Value of
+                none -> ok;
+                _ -> exec_displayhook(Value)
+            end,
+            update_exec_globals(Globals, Env1),
+            none;
+        {error, _ExprReason} ->
+            exec_module_source(Source, Globals, Env0)
+    end;
+exec_code({py_compiled, Source, _Filename, <<"eval">>}, Globals) ->
+    Env0 = exec_env(Globals),
+    case pyrlang_parser:parse_expr(Source) of
+        {ok, Expr} ->
+            {_Value, Env1} = pyrlang_eval:eval_expr(Expr, Env0),
+            update_exec_globals(Globals, Env1),
+            none;
+        {error, Reason} ->
+            erlang:error({syntax_error, Reason})
+    end;
+exec_code({py_compiled, Source, _Filename, _Mode}, Globals) ->
+    exec_module_source(Source, Globals, exec_env(Globals));
+exec_code(Source, Globals) ->
+    exec_module_source(normalize_name(Source), Globals, exec_env(Globals)).
+
+exec_module_source(Source, Globals, Env0) ->
+    case pyrlang_parser:parse_module(Source) of
+        {ok, Module} ->
+            {_Value, Env1} = pyrlang_eval:eval_module(Module, Env0),
+            update_exec_globals(Globals, Env1),
+            none;
+        {error, Reason} ->
+            erlang:error({syntax_error, Reason})
+    end.
+
+exec_env(Globals) ->
+    maps:merge(env(), normalize_mapping_env(Globals)).
+
+normalize_mapping_env(none) ->
+    #{};
+normalize_mapping_env({py_ref, _} = Globals) ->
+    maps:from_list([{normalize_name(Key), Value} || {Key, Value} <- mapping_items(Globals)]);
+normalize_mapping_env(Globals) ->
+    maps:from_list([{normalize_name(Key), Value} || {Key, Value} <- mapping_items(Globals)]).
+
+update_exec_globals({py_ref, _} = Globals, Env) ->
+    case pyrlang_heap:type(Globals) of
+        dict ->
+            maps:foreach(fun(Key, Value) -> pyrlang_heap:dict_put(Globals, Key, Value) end, Env);
+        _Type ->
+            ok
+    end;
+update_exec_globals(_Globals, _Env) ->
+    ok.
+
+exec_displayhook(Value) ->
+    Sys = pyrlang_module:load(<<"sys">>),
+    DisplayHook = pyrlang_module:get_attr(Sys, <<"displayhook">>),
+    _ = pyrlang_eval:call(DisplayHook, [Value]),
+    ok.
 
 builtin_map([_Function]) ->
     erlang:error({arity_error, {map, 1}});

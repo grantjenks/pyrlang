@@ -1,3 +1,21 @@
 [build-system]
 requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
+
+[tool.poe.tasks.docs]
+cmd = "sphinx-build -b html docs docs/_build/html"
+
+[tool.poe.tasks.docs-doctest]
+cmd = "./bin/pyrlang -m doctest docs/*.md"
+
+[tool.poe.tasks.docs-check]
+sequence = ["docs-doctest", "docs"]
+
+[tool.poe.tasks.docs-clean]
+cmd = "rm -rf docs/_build"
+
+[tool.poe.tasks.docs-rsync]
+cmd = "rsync --rsync-path 'sudo -u herokuish rsync' -azP --stats --delete docs/_build/html/ grantjenks:/srv/www/grantjenks.com/public/docs/pyrlang/"
+
+[tool.poe.tasks.docs-upload]
+sequence = ["docs", "docs-rsync"]

@@ -123,6 +123,8 @@ get_attr({py_bound_method, Callable, _Self}, Name0) ->
     get_attr(Callable, normalize_attr(Name0));
 get_attr({py_exception_type, Type}, <<"__name__">>) ->
     Type;
+get_attr({py_exception_type, Type}, <<"__qualname__">>) ->
+    Type;
 get_attr({py_exception_type, Type}, <<"__module__">>) ->
     maps:get(<<"__module__">>, exception_type_attrs(Type), <<"builtins">>);
 get_attr({py_exception_type, Type}, Name0) ->
@@ -1081,6 +1083,8 @@ maybe_bind_py_function({py_function, _Params, _Body, _Env, _IsGenerator} = Value
     {py_bound_method, Value, Instance};
 maybe_bind_py_function({py_function, _Params, _Body, _Env, _IsGenerator, _Owner} = Value, Instance) ->
     {py_bound_method, Value, Instance};
+maybe_bind_py_function({py_bound_method, _Callable, _Self} = Value, _Instance) ->
+    Value;
 maybe_bind_py_function({py_native_varargs, _Fun} = Value, Instance) ->
     {py_bound_method, Value, Instance};
 maybe_bind_py_function({py_native_varargs, _Fun, no_bind} = Value, _Instance) ->

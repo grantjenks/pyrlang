@@ -89,14 +89,15 @@ run_command(Command, CommandArgs, ExtraPath) ->
         {ok, Ast} ->
             Env0 = (pyrlang_builtins:env())#{
                 <<"__name__">> => <<"__main__">>,
-                <<"__package__">> => none
+                <<"__package__">> => none,
+                <<"__doc__">> => none
             },
             try
                 {Value, _Env} = pyrlang_eval:eval_module(Ast, Env0),
                 {ok, Value}
             catch
                 throw:{py_exception, Exception} ->
-                    {error, Exception};
+                    system_exit_result(Exception);
                 error:Reason ->
                     {error, Reason}
             end;
@@ -112,9 +113,28 @@ run_module(Module, ModuleArgs, ExtraPath) ->
         {ok, Value}
     catch
         throw:{py_exception, Exception} ->
-            {error, Exception};
+            system_exit_result(Exception);
         error:Reason ->
             {error, Reason}
+    end.
+
+system_exit_result(Exception) ->
+    case pyrlang_exception:exception_type(Exception) of
+        <<"SystemExit">> ->
+            case system_exit_code(Exception) of
+                none -> {ok, none};
+                false -> {ok, none};
+                0 -> {ok, none};
+                _Code -> {error, Exception}
+            end;
+        _Type ->
+            {error, Exception}
+    end.
+
+system_exit_code(Exception) ->
+    case tuple_to_list(pyrlang_exception:args(Exception)) of
+        [] -> none;
+        [Code | _Rest] -> Code
     end.
 
 run_shell(ExtraPath) ->
@@ -123,7 +143,8 @@ run_shell(ExtraPath) ->
     ok = pyrlang_module:set_argv([""]),
     Env0 = (pyrlang_builtins:env())#{
         <<"__name__">> => <<"__main__">>,
-        <<"__package__">> => none
+        <<"__package__">> => none,
+        <<"__doc__">> => none
     },
     repl_loop(Env0).
 

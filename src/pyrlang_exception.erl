@@ -220,6 +220,8 @@ exception_type_matches(Type, Expected) ->
 
 exception_type_bases(<<"BlockingIOError">>) ->
     [<<"OSError">>];
+exception_type_bases(<<"ExceptionGroup">>) ->
+    [<<"BaseExceptionGroup">>, <<"Exception">>];
 exception_type_bases(<<"ChildProcessError">>) ->
     [<<"OSError">>];
 exception_type_bases(<<"ConnectionAbortedError">>) ->

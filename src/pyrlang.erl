@@ -60,7 +60,8 @@ run_file(Path0, Args) ->
                     Env0 = (pyrlang_builtins:env())#{
                         <<"__name__">> => <<"__main__">>,
                         <<"__file__">> => unicode:characters_to_binary(Path),
-                        <<"__package__">> => none
+                        <<"__package__">> => none,
+                        <<"__doc__">> => none
                     },
                     try
                         {Value, Env} = pyrlang_eval:eval_module(Module, Env0),

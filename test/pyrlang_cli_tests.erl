@@ -95,6 +95,21 @@ pyrlang_cli_runs_package_dunder_main_test() ->
     ),
     cleanup_tree(Dir).
 
+pyrlang_cli_runs_stdlib_doctest_markdown_file_test() ->
+    pyrlang_heap:init(),
+    Dir = temp_dir("pyrlang_cli_doctest"),
+    ok = file:make_dir(Dir),
+    Path = filename:join(Dir, "guide.md"),
+    ok = file:write_file(Path, <<
+        "Example:\n\n",
+        "    >>> import erlang as erl\n",
+        "    >>> ref = erl.make_ref()\n",
+        "    >>> ref == ref\n",
+        "    True\n"
+    >>),
+    ?assertEqual({ok, none}, pyrlang_cli:run(["-m", "doctest", Path])),
+    cleanup_tree(Dir).
+
 pyrlang_escript_finds_ebin_from_other_working_directory_test() ->
     pyrlang_heap:init(),
     Dir = temp_dir("pyrlang_escript_cwd"),

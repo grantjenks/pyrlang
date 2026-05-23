@@ -1554,6 +1554,8 @@ builtin_attribute(Binary, <<"capitalize">>) when is_binary(Binary) ->
     {ok, fun() -> string_capitalize(Binary) end};
 builtin_attribute(Binary, <<"title">>) when is_binary(Binary) ->
     {ok, fun() -> string_title(Binary) end};
+builtin_attribute(Binary, <<"expandtabs">>) when is_binary(Binary) ->
+    {ok, {py_native_varargs, fun(Args) -> string_expandtabs(Binary, Args) end}};
 builtin_attribute(Binary, <<"strip">>) when is_binary(Binary) ->
     {ok, {py_native_varargs, fun(Args) -> string_strip(Binary, Args) end}};
 builtin_attribute(Binary, <<"lstrip">>) when is_binary(Binary) ->
@@ -2024,6 +2026,38 @@ string_splitlines(Binary, [KeepEnds]) ->
     pyrlang_heap:list(splitlines(Binary, truthy(KeepEnds), <<>>, []));
 string_splitlines(_Binary, Args) ->
     erlang:error({arity_error, {splitlines, length(Args)}}).
+
+string_expandtabs(Binary, []) ->
+    string_expandtabs(Binary, [8]);
+string_expandtabs(Binary, [TabSize0]) ->
+    TabSize = tab_size(TabSize0),
+    expandtabs(Binary, TabSize, 0, <<>>);
+string_expandtabs(_Binary, Args) ->
+    erlang:error({arity_error, {expandtabs, length(Args)}}).
+
+tab_size(Value) when is_integer(Value) ->
+    Value;
+tab_size(Value) when is_float(Value) ->
+    trunc(Value);
+tab_size(Value) ->
+    erlang:error({type_error, {expandtabs_tabsize, Value}}).
+
+expandtabs(<<>>, _TabSize, _Column, Acc) ->
+    Acc;
+expandtabs(<<"\t", Rest/binary>>, TabSize, Column, Acc) when TabSize =< 0 ->
+    expandtabs(Rest, TabSize, Column, Acc);
+expandtabs(<<"\t", Rest/binary>>, TabSize, Column, Acc) ->
+    Count = TabSize - (Column rem TabSize),
+    Spaces = binary:copy(<<" ">>, Count),
+    expandtabs(Rest, TabSize, Column + Count, <<Acc/binary, Spaces/binary>>);
+expandtabs(<<"\r\n", Rest/binary>>, TabSize, _Column, Acc) ->
+    expandtabs(Rest, TabSize, 0, <<Acc/binary, "\r\n">>);
+expandtabs(<<"\n", Rest/binary>>, TabSize, _Column, Acc) ->
+    expandtabs(Rest, TabSize, 0, <<Acc/binary, "\n">>);
+expandtabs(<<"\r", Rest/binary>>, TabSize, _Column, Acc) ->
+    expandtabs(Rest, TabSize, 0, <<Acc/binary, "\r">>);
+expandtabs(<<Char/utf8, Rest/binary>>, TabSize, Column, Acc) ->
+    expandtabs(Rest, TabSize, Column + 1, <<Acc/binary, Char/utf8>>).
 
 split_limit(true) -> 1;
 split_limit(false) -> 0;

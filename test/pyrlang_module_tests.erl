@@ -764,9 +764,11 @@ builtin_erlang_remote_spawn_uses_module_callable_test() ->
     ok = file:make_dir(Dir),
     ok = file:write_file(
         filename:join(Dir, "dist_worker.py"),
-        <<"import erlang as erl\n"
-          "def report(parent):\n"
-          "    parent.send(('remote', erl.node()))\n">>
+        <<
+            "import erlang as erl\n"
+            "def report(parent):\n"
+            "    parent.send(('remote', erl.node()))\n"
+        >>
     ),
     {Peer, Node} = start_distribution_peer(),
     try
@@ -1730,6 +1732,20 @@ builtin_threading_module_maps_state_to_actor_local_objects_test() ->
         "worker.start()\n"
         "state.count + substate.extra + isinstance(substate, LocalState) + issubclass(LocalState, threading.local) + isinstance(thread, threading.Thread) + isinstance(worker, threading.Thread) + worker.is_alive() + lock.acquire() + raw_lock.acquire() + (sem_before == False) + sem_after + (before == False) + after + (atexit_result is None) + thread.is_alive() + (threading.get_ident() == thread.ident) + (_thread.get_ident() == _thread._get_main_thread_ident())\n",
     ?assertMatch({ok, 18, _Env}, pyrlang:run_string(Source)).
+
+builtin_atexit_module_registers_callbacks_test() ->
+    pyrlang_heap:init(),
+    Source =
+        "import atexit\n"
+        "state = []\n"
+        "def add(value):\n"
+        "    state.append(value)\n"
+        "returned = atexit.register(add, 'a')\n"
+        "atexit.register(add, 'b')\n"
+        "count = atexit._ncallbacks()\n"
+        "atexit._run_exitfuncs()\n"
+        "(returned is add) + (count == 2) + (state == ['b', 'a']) + (atexit._ncallbacks() == 0)\n",
+    ?assertMatch({ok, 4, _Env}, pyrlang:run_string(Source)).
 
 time_builtin_module_exposes_common_clock_and_timezone_hooks_test() ->
     pyrlang_heap:init(),

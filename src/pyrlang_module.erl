@@ -141,6 +141,39 @@ sys_getframemodulename([_Depth]) ->
 sys_getframemodulename(Args) ->
     erlang:error({arity_error, {'_getframemodulename', length(Args)}}).
 
+sys_gettrace([]) ->
+    case erlang:get(pyrlang_sys_trace) of
+        undefined -> none;
+        Trace -> Trace
+    end;
+sys_gettrace(Args) ->
+    erlang:error({arity_error, {gettrace, length(Args)}}).
+
+sys_settrace([Trace]) ->
+    case Trace of
+        none -> erlang:erase(pyrlang_sys_trace);
+        _ -> erlang:put(pyrlang_sys_trace, Trace)
+    end,
+    none;
+sys_settrace(Args) ->
+    erlang:error({arity_error, {settrace, length(Args)}}).
+
+sys_displayhook(none) ->
+    none;
+sys_displayhook(Value) ->
+    Output = <<(pyrlang_builtins:builtin_repr(Value))/binary, "\n">>,
+    try
+        Sys = load(<<"sys">>),
+        Stdout = get_attr(Sys, <<"stdout">>),
+        Write = pyrlang_object:get_attr(Stdout, <<"write">>),
+        _ = pyrlang_eval:call(Write, [Output]),
+        ok
+    catch
+        _:_ ->
+            io:put_chars(Output)
+    end,
+    none.
+
 sys_exit([]) ->
     sys_exit([none]);
 sys_exit([Code]) ->
@@ -575,6 +608,7 @@ io_class_attrs(<<"BytesIO">>) ->
         <<"write">> => fun io_bytesio_write/2,
         <<"seek">> => {py_native_varargs, fun io_memory_seek/1},
         <<"tell">> => fun io_memory_tell/1,
+        <<"truncate">> => {py_native_varargs, fun io_memory_truncate/1},
         <<"getvalue">> => fun io_memory_getvalue/1,
         <<"readable">> => fun(_Self) -> true end,
         <<"seekable">> => fun(_Self) -> true end,
@@ -589,6 +623,7 @@ io_class_attrs(<<"StringIO">>) ->
         <<"write">> => fun io_stringio_write/2,
         <<"seek">> => {py_native_varargs, fun io_memory_seek/1},
         <<"tell">> => fun io_memory_tell/1,
+        <<"truncate">> => {py_native_varargs, fun io_memory_truncate/1},
         <<"getvalue">> => fun io_memory_getvalue/1,
         <<"readable">> => fun(_Self) -> true end,
         <<"seekable">> => fun(_Self) -> true end,
@@ -733,6 +768,25 @@ io_memory_seek(Args) ->
 
 io_memory_tell(Self) ->
     io_memory_pos(Self).
+
+io_memory_truncate([Self]) ->
+    io_memory_truncate([Self, io_memory_pos(Self)]);
+io_memory_truncate([Self, none]) ->
+    io_memory_truncate([Self, io_memory_pos(Self)]);
+io_memory_truncate([Self, Size]) when is_integer(Size), Size >= 0 ->
+    Buffer = io_memory_buffer(Self),
+    BufferSize = byte_size(Buffer),
+    NewBuffer =
+        case Size =< BufferSize of
+            true -> binary:part(Buffer, 0, Size);
+            false -> <<Buffer/binary, (binary:copy(<<0>>, Size - BufferSize))/binary>>
+        end,
+    ok = pyrlang_object:set_attr(Self, <<"__pyrlang_io_buffer">>, NewBuffer),
+    Size;
+io_memory_truncate([_Self, Size]) ->
+    erlang:error({value_error, {negative_truncate_size, Size}});
+io_memory_truncate(Args) ->
+    erlang:error({arity_error, {'io memory truncate', length(Args)}}).
 
 io_memory_getvalue(Self) ->
     io_memory_buffer(Self).
@@ -1531,7 +1585,8 @@ run_as_main(Name0, Args0) ->
                         <<"__name__">> => <<"__main__">>,
                         <<"__file__">> => unicode:characters_to_binary(Path),
                         <<"__package__">> => package_name(TargetName, IsPackage),
-                        <<"__path__">> => package_path(Path, IsPackage)
+                        <<"__path__">> => package_path(Path, IsPackage),
+                        <<"__doc__">> => none
                     },
                     pyrlang_eval:eval_module(Ast, Env0);
                 {error, Reason} ->
@@ -1768,6 +1823,7 @@ module_initial_env(Name, Path, IsPackage) ->
         <<"__file__">> => PathBin,
         <<"__package__">> => package_name(Name, IsPackage),
         <<"__path__">> => package_path(Path, IsPackage),
+        <<"__doc__">> => none,
         <<"__spec__">> => Spec,
         <<"__loader__">> => pyrlang_object:get_attr(Spec, <<"loader">>)
     },
@@ -2216,6 +2272,14 @@ builtin_module(<<"builtins">>) ->
         <<"__package__">> => <<"">>,
         <<"__path__">> => none
     }};
+builtin_module(<<"__main__">>) ->
+    {ok, #{
+        <<"__name__">> => <<"__main__">>,
+        <<"__file__">> => builtin,
+        <<"__package__">> => none,
+        <<"__path__">> => none,
+        <<"__doc__">> => none
+    }};
 builtin_module(<<"erlang">>) ->
     {ok, #{
         <<"__name__">> => <<"erlang">>,
@@ -2273,6 +2337,18 @@ builtin_module(<<"erlang">>) ->
     }};
 builtin_module(<<"erlang.mnesia">>) ->
     {ok, mnesia_env()};
+builtin_module(<<"atexit">>) ->
+    {ok, #{
+        <<"__name__">> => <<"atexit">>,
+        <<"__file__">> => builtin,
+        <<"__package__">> => <<"">>,
+        <<"__path__">> => none,
+        <<"register">> => {py_native_call, fun atexit_register/2},
+        <<"unregister">> => fun atexit_unregister/1,
+        <<"_run_exitfuncs">> => fun atexit_run_exitfuncs/0,
+        <<"_clear">> => fun atexit_clear/0,
+        <<"_ncallbacks">> => fun atexit_ncallbacks/0
+    }};
 builtin_module(<<"os">>) ->
     {ok,
         maps:merge(os_open_flag_env(), #{
@@ -2562,6 +2638,8 @@ builtin_module(<<"sys">>) ->
         <<"__stdout__">> => Stdout,
         <<"__stderr__">> => Stderr,
         <<"__stdin__">> => Stdin,
+        <<"displayhook">> => fun sys_displayhook/1,
+        <<"__displayhook__">> => fun sys_displayhook/1,
         <<"warnoptions">> => pyrlang_heap:list([]),
         <<"modules">> => sys_modules(),
         <<"path">> => pyrlang_heap:list([unicode:characters_to_binary(Path) || Path <- path()]),
@@ -2627,6 +2705,8 @@ builtin_module(<<"sys">>) ->
         <<"getfilesystemencodeerrors">> => {py_native_varargs, fun sys_getfilesystemencodeerrors/1},
         <<"getrecursionlimit">> => {py_native_varargs, fun sys_getrecursionlimit/1},
         <<"setrecursionlimit">> => {py_native_varargs, fun sys_setrecursionlimit/1},
+        <<"gettrace">> => {py_native_varargs, fun sys_gettrace/1},
+        <<"settrace">> => {py_native_varargs, fun sys_settrace/1},
         <<"_getframe">> => {py_native_varargs, fun sys_getframe/1},
         <<"_getframemodulename">> => {py_native_varargs, fun sys_getframemodulename/1},
         <<"exc_info">> => fun() -> pyrlang_eval:current_exception_info() end
@@ -3288,7 +3368,9 @@ erlang_message_class(Name, Fields) ->
     ok = pyrlang_object:set_class_attr(
         Class,
         <<"__pyrlang_builtin_constructor__">>,
-        {py_native_call, fun(Args, KwArgs) -> erlang_message_new(Class, Name, Fields, Args, KwArgs) end}
+        {py_native_call, fun(Args, KwArgs) ->
+            erlang_message_new(Class, Name, Fields, Args, KwArgs)
+        end}
     ),
     Class.
 
@@ -3296,7 +3378,9 @@ erlang_message_new(Class, Name, Fields, Args, KwArgs) ->
     case bind_erlang_message_fields(Fields, Args, KwArgs, #{}) of
         {ok, Attrs} ->
             Instance = pyrlang_object:instantiate(Class),
-            maps:foreach(fun(Field, Value) -> ok = pyrlang_object:set_attr(Instance, Field, Value) end, Attrs),
+            maps:foreach(
+                fun(Field, Value) -> ok = pyrlang_object:set_attr(Instance, Field, Value) end, Attrs
+            ),
             Instance;
         {error, Reason} ->
             erlang:error({type_error, {erlang_message_constructor, Name, Reason}})
@@ -3353,8 +3437,10 @@ genserver_start_common(Class, Args, KwArgs0, Linked) ->
     Ref = erlang:make_ref(),
     Pid =
         case Linked of
-            true -> pyrlang_actor:spawn_link(fun genserver_boot/5, [Class, Args, KwArgs, Parent, Ref]);
-            false -> pyrlang_actor:spawn(fun genserver_boot/5, [Class, Args, KwArgs, Parent, Ref])
+            true ->
+                pyrlang_actor:spawn_link(fun genserver_boot/5, [Class, Args, KwArgs, Parent, Ref]);
+            false ->
+                pyrlang_actor:spawn(fun genserver_boot/5, [Class, Args, KwArgs, Parent, Ref])
         end,
     MonitorRef = erlang:monitor(process, Pid),
     receive
@@ -3479,8 +3565,12 @@ builtin_genserver_call([Target, Request], KwArgs) ->
 builtin_genserver_call([Target, Request, Timeout0], KwArgs0) ->
     {Timeout, KwArgs} = take_kw_or_default(<<"timeout">>, Timeout0, 5000, KwArgs0),
     case map_size(KwArgs) of
-        0 -> pyrlang_actor:call_monitored(resolve_process_target(Target), Request, call_timeout(Timeout));
-        _ -> erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+        0 ->
+            pyrlang_actor:call_monitored(
+                resolve_process_target(Target), Request, call_timeout(Timeout)
+            );
+        _ ->
+            erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
     end;
 builtin_genserver_call(Args, _KwArgs) ->
     erlang:error({arity_error, {genserver_call, length(Args)}}).
@@ -6295,8 +6385,7 @@ mnesia_schema_exists([], KwArgs) when map_size(KwArgs) =:= 0 ->
     case catch mnesia:system_info(is_running) of
         yes -> true;
         starting -> true;
-        _ ->
-            filelib:is_file(filename:join(mnesia:system_info(directory), "schema.DAT"))
+        _ -> filelib:is_file(filename:join(mnesia:system_info(directory), "schema.DAT"))
     end;
 mnesia_schema_exists(Args, _KwArgs) ->
     erlang:error({arity_error, {mnesia_schema_exists, length(Args)}}).
@@ -6333,7 +6422,8 @@ mnesia_wait_for_tables([TablesValue], KwArgs0) ->
         0 ->
             ok = mnesia_wait_tables(mnesia_tables(TablesValue), mnesia_timeout(TimeoutValue)),
             none;
-        _ -> erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+        _ ->
+            erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
     end;
 mnesia_wait_for_tables(Args, _KwArgs) ->
     erlang:error({arity_error, {mnesia_wait_for_tables, length(Args)}}).
@@ -6661,16 +6751,20 @@ re_compile(Pattern, Flags) ->
     {PatternBin, _Options} = PatternSpec,
     native_instance(<<"RegexPattern">>, #{
         <<"pattern">> => PatternBin,
-        <<"match">> => {py_native_varargs, fun(Args) -> re_pattern_match(PatternSpec, Args) end},
-        <<"search">> => {py_native_varargs, fun(Args) -> re_pattern_search(PatternSpec, Args) end},
+        <<"match">> =>
+            {py_native_varargs, fun(Args) -> re_pattern_match(PatternSpec, Args) end, no_bind},
+        <<"search">> =>
+            {py_native_varargs, fun(Args) -> re_pattern_search(PatternSpec, Args) end, no_bind},
         <<"fullmatch">> =>
-            {py_native_varargs, fun(Args) -> re_pattern_fullmatch(PatternSpec, Args) end},
+            {py_native_varargs, fun(Args) -> re_pattern_fullmatch(PatternSpec, Args) end, no_bind},
         <<"findall">> =>
-            {py_native_varargs, fun(Args) -> re_pattern_findall(PatternSpec, Args) end},
+            {py_native_varargs, fun(Args) -> re_pattern_findall(PatternSpec, Args) end, no_bind},
         <<"finditer">> =>
-            {py_native_varargs, fun(Args) -> re_pattern_finditer(PatternSpec, Args) end},
-        <<"split">> => {py_native_varargs, fun(Args) -> re_pattern_split(PatternSpec, Args) end},
-        <<"sub">> => {py_native_varargs, fun(Args) -> re_pattern_sub(PatternSpec, Args) end}
+            {py_native_varargs, fun(Args) -> re_pattern_finditer(PatternSpec, Args) end, no_bind},
+        <<"split">> =>
+            {py_native_varargs, fun(Args) -> re_pattern_split(PatternSpec, Args) end, no_bind},
+        <<"sub">> =>
+            {py_native_varargs, fun(Args) -> re_pattern_sub(PatternSpec, Args) end, no_bind}
     }).
 
 re_pattern_match(Pattern, [Text]) ->
@@ -8741,6 +8835,49 @@ threading_register_atexit([Function | Args]) ->
     none;
 threading_register_atexit(Args) ->
     erlang:error({arity_error, {'threading._register_atexit', length(Args)}}).
+
+atexit_register([Function | Args], KwArgs) ->
+    erlang:put(pyrlang_atexits, [{Function, Args, KwArgs} | atexits()]),
+    Function;
+atexit_register([], KwArgs) ->
+    erlang:error({arity_error, {'atexit.register', 0, maps:size(KwArgs)}}).
+
+atexit_unregister(Function) ->
+    FunctionKey = pyrlang_heap:value_key(Function),
+    erlang:put(
+        pyrlang_atexits,
+        [
+            {StoredFunction, Args, KwArgs}
+         || {StoredFunction, Args, KwArgs} <- atexits(),
+            pyrlang_heap:value_key(StoredFunction) =/= FunctionKey
+        ]
+    ),
+    none.
+
+atexit_run_exitfuncs() ->
+    Handlers = atexits(),
+    erlang:put(pyrlang_atexits, []),
+    lists:foreach(
+        fun({Function, Args, KwArgs}) ->
+            _ = pyrlang_eval:call(Function, {call_args, Args, KwArgs}),
+            ok
+        end,
+        Handlers
+    ),
+    none.
+
+atexit_clear() ->
+    erlang:put(pyrlang_atexits, []),
+    none.
+
+atexit_ncallbacks() ->
+    length(atexits()).
+
+atexits() ->
+    case erlang:get(pyrlang_atexits) of
+        undefined -> [];
+        Atexits -> Atexits
+    end.
 
 threading_atexits() ->
     case erlang:get(pyrlang_threading_atexits) of
