@@ -791,6 +791,89 @@ builtin_erlang_remote_spawn_uses_module_callable_test() ->
         cleanup_dir(Dir)
     end.
 
+builtin_erlang_mnesia_transaction_read_write_and_events_test() ->
+    pyrlang_heap:init(),
+    Dir = temp_dir(),
+    setup_mnesia_dir(Dir),
+    try
+        Source =
+            "import erlang as erl\n"
+            "from erlang import mnesia\n"
+            "created_before = mnesia.schema_exists()\n"
+            "mnesia.create_schema([erl.node()])\n"
+            "mnesia.start()\n"
+            "mnesia.create_table('messages', fields=['id', 'body'], type='ordered_set', ram_copies=[erl.node()])\n"
+            "mnesia.wait_for_tables(['messages'], timeout=5000)\n"
+            "@mnesia.transaction(retries=2)\n"
+            "def save(message):\n"
+            "    mnesia.write('messages', message)\n"
+            "    return message['id']\n"
+            "saved = save({'id': 1, 'body': 'hello'})\n"
+            "rows = mnesia.read('messages', 1)\n"
+            "with mnesia.safe_transaction(tables=['messages']) as tx:\n"
+            "    tx.write('messages', {'id': 2, 'body': 'safe'})\n"
+            "tx = None\n"
+            "safe = mnesia.read('messages', 2)[0]\n"
+            "parent = erl.self()\n"
+            "class Watcher(erl.GenServer):\n"
+            "    def init(self):\n"
+            "        mnesia.table_events('messages')\n"
+            "        parent.send(('ready', erl.self()))\n"
+            "        return self\n"
+            "    def handle_info(self, msg):\n"
+            "        if msg[0] == erl.atom('mnesia_table_event') and msg[1][0] == erl.atom('write'):\n"
+            "            parent.send(('event', msg[1][1][1]))\n"
+            "        return erl.noreply()\n"
+            "watcher = Watcher.start()\n"
+            "ready = erl.receive(timeout=1000)\n"
+            "mnesia.write('messages', {'id': 3, 'body': 'event'})\n"
+            "event = erl.receive(timeout=1000)\n"
+            "watcher.exit(erl.atom('normal'))\n"
+            "mnesia.stop()\n"
+            "(created_before == False) + (mnesia.schema_exists() == True) + (saved == 1) + (rows[0]['body'] == 'hello') + (safe['body'] == 'safe') + (event[1] == 3)\n",
+        ?assertMatch({ok, 6, _Env}, pyrlang:run_string(Source))
+    after
+        cleanup_mnesia_dir(Dir)
+    end.
+
+builtin_erlang_mnesia_table_copy_across_nodes_test() ->
+    pyrlang_heap:init(),
+    LocalDir = temp_dir(),
+    RemoteDir = temp_dir(),
+    {Peer, Node} = start_distribution_peer(),
+    try
+        setup_mnesia_dir(LocalDir),
+        _ = rpc:call(Node, mnesia, stop, []),
+        ok = rpc:call(Node, application, set_env, [mnesia, dir, RemoteDir]),
+        ok = mnesia:create_schema([node(), Node]),
+        ok = mnesia:start(),
+        ok = rpc:call(Node, mnesia, start, []),
+        NodeText = atom_to_list(Node),
+        Source = lists:flatten(
+            io_lib:format(
+                "import erlang as erl\n"
+                "from erlang import mnesia\n"
+                "remote = '~s'\n"
+                "mnesia.create_table('copies', fields=['id', 'body'], ram_copies=[erl.node()])\n"
+                "mnesia.wait_for_tables(['copies'], timeout=5000)\n"
+                "mnesia.add_table_copy('copies', remote, 'ram_copies')\n"
+                "mnesia.wait_for_tables(['copies'], timeout=5000)\n"
+                "mnesia.write('copies', {'id': 1, 'body': 'replicated'})\n"
+                "mnesia.del_table_copy('copies', remote)\n"
+                "rows = mnesia.read('copies', 1)\n"
+                "rows[0]['body']\n",
+                [NodeText]
+            )
+        ),
+        ?assertMatch({ok, <<"replicated">>, _Env}, pyrlang:run_string(Source))
+    after
+        _ = catch mnesia:stop(),
+        _ = catch rpc:call(Node, mnesia, stop, []),
+        peer:stop(Peer),
+        cleanup_mnesia_dir(LocalDir),
+        cleanup_mnesia_dir(RemoteDir)
+    end.
+
 builtin_erlang_system_message_wrappers_match_after_send_test() ->
     pyrlang_heap:init(),
     Source =
@@ -2288,6 +2371,16 @@ ensure_distribution_started() ->
         _Node ->
             ok
     end.
+
+setup_mnesia_dir(Dir) ->
+    _ = catch mnesia:stop(),
+    ok = application:set_env(mnesia, dir, Dir),
+    ok.
+
+cleanup_mnesia_dir(Dir) ->
+    _ = catch mnesia:stop(),
+    _ = file:del_dir_r(Dir),
+    ok.
 
 cleanup_dir(Dir) ->
     case file:list_dir(Dir) of

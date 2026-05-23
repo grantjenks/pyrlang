@@ -164,7 +164,23 @@ recv(Timeout, Default) ->
         {'DOWN', Ref, process, Pid, Reason} ->
             {'DOWN', Ref, Pid, Reason};
         {'EXIT', Pid, Reason} ->
-            {'EXIT', Pid, Reason}
+            {'EXIT', Pid, Reason};
+        {mnesia_table_event, Event} ->
+            {mnesia_table_event, Event};
+        {mnesia_system_event, Event} ->
+            {mnesia_system_event, Event};
+        {mnesia_info, Event} ->
+            {mnesia_info, Event};
+        {mnesia_error, Event} ->
+            {mnesia_error, Event};
+        {mnesia_fatal, Event} ->
+            {mnesia_fatal, Event};
+        {mnesia_user, Event} ->
+            {mnesia_user, Event};
+        {mnesia_up, Pid} ->
+            {mnesia_up, Pid};
+        {mnesia_down, Pid} ->
+            {mnesia_down, Pid}
     after normalize_timeout(Timeout) ->
         Default
     end.
@@ -334,6 +350,24 @@ scan_mailbox(Pattern, Deadline, Default, Stashed) ->
             end;
         {'EXIT', Pid, Reason} = Raw ->
             Value = {'EXIT', Pid, Reason},
+            case pyrlang_pattern:match(Pattern, Value) of
+                {ok, Bindings} ->
+                    restore_stashed(Stashed),
+                    {ok, Value, Bindings};
+                nomatch ->
+                    scan_mailbox(Pattern, Deadline, Default, [Raw | Stashed])
+            end;
+        {mnesia_table_event, Event} = Raw ->
+            Value = {mnesia_table_event, Event},
+            case pyrlang_pattern:match(Pattern, Value) of
+                {ok, Bindings} ->
+                    restore_stashed(Stashed),
+                    {ok, Value, Bindings};
+                nomatch ->
+                    scan_mailbox(Pattern, Deadline, Default, [Raw | Stashed])
+            end;
+        {mnesia_system_event, Event} = Raw ->
+            Value = {mnesia_system_event, Event},
             case pyrlang_pattern:match(Pattern, Value) of
                 {ok, Bindings} ->
                     restore_stashed(Stashed),

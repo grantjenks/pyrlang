@@ -2271,6 +2271,8 @@ builtin_module(<<"erlang">>) ->
         <<"unregister">> => fun builtin_unregister/1,
         <<"whereis">> => {py_native_call, fun builtin_whereis_call/2}
     }};
+builtin_module(<<"erlang.mnesia">>) ->
+    {ok, mnesia_env()};
 builtin_module(<<"os">>) ->
     {ok,
         maps:merge(os_open_flag_env(), #{
@@ -6216,6 +6218,367 @@ existing_atom(Value) ->
 
 node_atom(Value) ->
     binary_to_atom(normalize_name(Value), utf8).
+
+mnesia_env() ->
+    #{
+        <<"__name__">> => <<"erlang.mnesia">>,
+        <<"__file__">> => builtin,
+        <<"__package__">> => <<"erlang">>,
+        <<"__path__">> => none,
+        <<"start">> => {py_native_call, fun mnesia_start/2},
+        <<"stop">> => {py_native_call, fun mnesia_stop/2},
+        <<"create_schema">> => {py_native_call, fun mnesia_create_schema/2},
+        <<"schema_exists">> => {py_native_call, fun mnesia_schema_exists/2},
+        <<"create_table">> => {py_native_call, fun mnesia_create_table/2},
+        <<"wait_for_tables">> => {py_native_call, fun mnesia_wait_for_tables/2},
+        <<"transaction">> => {py_native_call, fun mnesia_transaction/2},
+        <<"read">> => {py_native_call, fun mnesia_read/2},
+        <<"write">> => {py_native_call, fun mnesia_write/2},
+        <<"delete">> => {py_native_call, fun mnesia_delete/2},
+        <<"subscribe">> => {py_native_call, fun mnesia_subscribe/2},
+        <<"table_events">> => {py_native_call, fun mnesia_table_events/2},
+        <<"add_table_copy">> => {py_native_call, fun mnesia_add_table_copy/2},
+        <<"del_table_copy">> => {py_native_call, fun mnesia_del_table_copy/2},
+        <<"safe_transaction">> => {py_native_call, fun mnesia_safe_transaction/2}
+    }.
+
+mnesia_start([], KwArgs) when map_size(KwArgs) =:= 0 ->
+    mnesia_ok(mnesia:start());
+mnesia_start(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_start, length(Args)}}).
+
+mnesia_stop([], KwArgs) when map_size(KwArgs) =:= 0 ->
+    mnesia_ok(mnesia:stop());
+mnesia_stop(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_stop, length(Args)}}).
+
+mnesia_create_schema([NodesValue], KwArgs) when map_size(KwArgs) =:= 0 ->
+    case mnesia:create_schema(mnesia_nodes(NodesValue)) of
+        ok -> none;
+        {error, {_, {already_exists, _}}} -> none;
+        {error, Reason} -> mnesia_raise(Reason)
+    end;
+mnesia_create_schema(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_create_schema, length(Args)}}).
+
+mnesia_schema_exists([], KwArgs) when map_size(KwArgs) =:= 0 ->
+    case catch mnesia:system_info(is_running) of
+        yes -> true;
+        starting -> true;
+        _ ->
+            filelib:is_file(filename:join(mnesia:system_info(directory), "schema.DAT"))
+    end;
+mnesia_schema_exists(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_schema_exists, length(Args)}}).
+
+mnesia_create_table([TableValue], KwArgs0) ->
+    {FieldsValue, KwArgs1} = take_kw_or_required(<<"fields">>, unset, KwArgs0),
+    {TypeValue, KwArgs2} = take_kw_or_default(<<"type">>, unset, <<"set">>, KwArgs1),
+    {RamCopies, KwArgs3} = take_kw_or_default(<<"ram_copies">>, unset, none, KwArgs2),
+    {DiscCopies, KwArgs4} = take_kw_or_default(<<"disc_copies">>, unset, none, KwArgs3),
+    {DiscOnlyCopies, KwArgs} = take_kw_or_default(
+        <<"disc_only_copies">>, unset, none, KwArgs4
+    ),
+    case map_size(KwArgs) of
+        0 ->
+            Table = mnesia_atom(TableValue),
+            Options =
+                [
+                    {attributes, [mnesia_atom(Field) || Field <- pyrlang_iter:values(FieldsValue)]},
+                    {type, mnesia_table_type(TypeValue)}
+                ] ++
+                    mnesia_storage_opt(ram_copies, RamCopies) ++
+                    mnesia_storage_opt(disc_copies, DiscCopies) ++
+                    mnesia_storage_opt(disc_only_copies, DiscOnlyCopies),
+            mnesia_ok(mnesia:create_table(Table, Options));
+        _ ->
+            erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+mnesia_create_table(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_create_table, length(Args)}}).
+
+mnesia_wait_for_tables([TablesValue], KwArgs0) ->
+    {TimeoutValue, KwArgs} = take_kw_or_default(<<"timeout">>, unset, infinity, KwArgs0),
+    case map_size(KwArgs) of
+        0 ->
+            ok = mnesia_wait_tables(mnesia_tables(TablesValue), mnesia_timeout(TimeoutValue)),
+            none;
+        _ -> erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+mnesia_wait_for_tables(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_wait_for_tables, length(Args)}}).
+
+mnesia_transaction([], KwArgs0) ->
+    {Fn, KwArgs1} = take_kw_or_default(<<"fn">>, unset, none, KwArgs0),
+    {RetriesValue, KwArgs} = take_kw_or_default(<<"retries">>, unset, 0, KwArgs1),
+    case map_size(KwArgs) of
+        0 ->
+            Retries = mnesia_retries(RetriesValue),
+            case Fn of
+                none -> mnesia_transaction_decorator(Retries);
+                Callable -> mnesia_transaction_eval(Callable, [], #{}, Retries)
+            end;
+        _ ->
+            erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+mnesia_transaction([Fn], KwArgs0) ->
+    {RetriesValue, KwArgs} = take_kw_or_default(<<"retries">>, unset, 0, KwArgs0),
+    case map_size(KwArgs) of
+        0 -> mnesia_transaction_eval(Fn, [], #{}, mnesia_retries(RetriesValue));
+        _ -> erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+mnesia_transaction(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_transaction, length(Args)}}).
+
+mnesia_transaction_decorator(Retries) ->
+    {py_native_call, fun
+        ([Fn], KwArgs) when map_size(KwArgs) =:= 0 ->
+            {py_native_call, fun(Args, CallKwArgs) ->
+                mnesia_transaction_eval(Fn, Args, CallKwArgs, Retries)
+            end};
+        (Args, _KwArgs) ->
+            erlang:error({arity_error, {mnesia_transaction_decorator, length(Args)}})
+    end}.
+
+mnesia_transaction_eval(Fn, Args, KwArgs, Retries) ->
+    case
+        mnesia:transaction(
+            fun() -> pyrlang_eval:call(Fn, {call_args, Args, KwArgs}) end, [], Retries
+        )
+    of
+        {atomic, Value} -> Value;
+        {aborted, Reason} -> mnesia_raise(Reason)
+    end.
+
+mnesia_read([TableValue, Key], KwArgs) when map_size(KwArgs) =:= 0 ->
+    Table = mnesia_atom(TableValue),
+    Records = mnesia_activity(fun() -> mnesia:read(Table, to_erl_value(Key)) end),
+    pyrlang_heap:list([mnesia_record_to_py(Table, Record) || Record <- Records]);
+mnesia_read(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_read, length(Args)}}).
+
+mnesia_write([TableValue, RecordValue], KwArgs) when map_size(KwArgs) =:= 0 ->
+    Table = mnesia_atom(TableValue),
+    Record = mnesia_record_from_py(Table, RecordValue),
+    ok = mnesia_activity(fun() -> mnesia:write(Record) end),
+    none;
+mnesia_write(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_write, length(Args)}}).
+
+mnesia_delete([TableValue, Key], KwArgs) when map_size(KwArgs) =:= 0 ->
+    Table = mnesia_atom(TableValue),
+    ok = mnesia_activity(fun() -> mnesia:delete({Table, to_erl_value(Key)}) end),
+    none;
+mnesia_delete(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_delete, length(Args)}}).
+
+mnesia_subscribe([EventSpec], KwArgs) when map_size(KwArgs) =:= 0 ->
+    mnesia_ok(mnesia:subscribe(mnesia_event_spec(EventSpec)));
+mnesia_subscribe(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_subscribe, length(Args)}}).
+
+mnesia_table_events([TableValue], KwArgs) when map_size(KwArgs) =:= 0 ->
+    mnesia_ok(mnesia:subscribe({table, mnesia_atom(TableValue), simple}));
+mnesia_table_events(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_table_events, length(Args)}}).
+
+mnesia_add_table_copy([TableValue, NodeValue, StorageValue], KwArgs) when
+    map_size(KwArgs) =:= 0
+->
+    mnesia_ok(
+        mnesia:add_table_copy(
+            mnesia_atom(TableValue), node_atom(NodeValue), mnesia_storage(StorageValue)
+        )
+    );
+mnesia_add_table_copy(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_add_table_copy, length(Args)}}).
+
+mnesia_del_table_copy([TableValue, NodeValue], KwArgs) when map_size(KwArgs) =:= 0 ->
+    mnesia_ok(mnesia:del_table_copy(mnesia_atom(TableValue), node_atom(NodeValue)));
+mnesia_del_table_copy(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_del_table_copy, length(Args)}}).
+
+mnesia_safe_transaction([], KwArgs0) ->
+    {TablesValue, KwArgs1} = take_kw_or_default(<<"tables">>, unset, [], KwArgs0),
+    {TimeoutValue, KwArgs} = take_kw_or_default(<<"timeout">>, unset, 5000, KwArgs1),
+    case map_size(KwArgs) of
+        0 ->
+            Tables = mnesia_tables(TablesValue),
+            ok = mnesia_wait_tables(Tables, mnesia_timeout(TimeoutValue)),
+            mnesia_safe_transaction_instance();
+        _ ->
+            erlang:error({type_error, {unexpected_keyword_argument, maps:keys(KwArgs)}})
+    end;
+mnesia_safe_transaction(Args, _KwArgs) ->
+    erlang:error({arity_error, {mnesia_safe_transaction, length(Args)}}).
+
+mnesia_safe_transaction_instance() ->
+    Instance = native_instance(<<"SafeTransaction">>, #{
+        <<"read">> => {py_native_call, fun mnesia_read/2},
+        <<"write">> => {py_native_call, fun mnesia_write/2},
+        <<"delete">> => {py_native_call, fun mnesia_delete/2}
+    }),
+    ok = pyrlang_object:set_attr(Instance, <<"__enter__">>, fun() -> Instance end),
+    ok = pyrlang_object:set_attr(Instance, <<"__exit__">>, fun(_Type, _Value, _Traceback) ->
+        false
+    end),
+    Instance.
+
+mnesia_activity(Fun) ->
+    case mnesia:is_transaction() of
+        true ->
+            Fun();
+        false ->
+            case mnesia:transaction(Fun) of
+                {atomic, Value} -> Value;
+                {aborted, Reason} -> mnesia_raise(Reason)
+            end
+    end.
+
+mnesia_wait_tables(Tables, Timeout) ->
+    case mnesia:wait_for_tables(Tables, Timeout) of
+        ok -> ok;
+        {timeout, BadTables} -> mnesia_raise({timeout, BadTables});
+        {error, Reason} -> mnesia_raise(Reason)
+    end.
+
+mnesia_ok(ok) ->
+    none;
+mnesia_ok(stopped) ->
+    none;
+mnesia_ok({atomic, ok}) ->
+    none;
+mnesia_ok({atomic, Value}) ->
+    Value;
+mnesia_ok({aborted, Reason}) ->
+    mnesia_raise(Reason);
+mnesia_ok({error, {already_started, _Application}}) ->
+    none;
+mnesia_ok({error, Reason}) ->
+    mnesia_raise(Reason);
+mnesia_ok(Other) ->
+    Other.
+
+mnesia_record_from_py(Table, RecordValue) ->
+    Attrs = mnesia:table_info(Table, attributes),
+    Values = mnesia_record_values(Table, Attrs, RecordValue),
+    list_to_tuple([Table | [to_erl_value(Value) || Value <- Values]]).
+
+mnesia_record_values(_Table, Attrs, RecordValue) when is_map(RecordValue) ->
+    [mnesia_record_field(RecordValue, Attr) || Attr <- Attrs];
+mnesia_record_values(Table, Attrs, {py_ref, _} = Ref) ->
+    case pyrlang_heap:type(Ref) of
+        dict ->
+            Map = maps:from_list(pyrlang_heap:dict_items(Ref)),
+            mnesia_record_values(Table, Attrs, Map);
+        _ ->
+            mnesia_record_values(Table, Attrs, pyrlang_iter:values(Ref))
+    end;
+mnesia_record_values(Table, Attrs, Tuple) when is_tuple(Tuple) ->
+    mnesia_record_values(Table, Attrs, tuple_to_list(Tuple));
+mnesia_record_values(Table, Attrs, Values0) when is_list(Values0) ->
+    case Values0 of
+        [Table | Values] when length(Values) =:= length(Attrs) ->
+            Values;
+        [First | Values] when length(Values) =:= length(Attrs) ->
+            case mnesia_atom(First) of
+                Table -> Values;
+                _Other -> Values0
+            end;
+        Values when length(Values) =:= length(Attrs) ->
+            Values;
+        _ ->
+            erlang:error({value_error, {mnesia_record_arity, Table, length(Attrs), Values0}})
+    end.
+
+mnesia_record_field(Map, Attr) ->
+    AttrBin = atom_to_binary(Attr, utf8),
+    case maps:find(AttrBin, Map) of
+        {ok, Value} ->
+            Value;
+        error ->
+            case maps:find(Attr, Map) of
+                {ok, Value} -> Value;
+                error -> none
+            end
+    end.
+
+mnesia_record_to_py(Table, Record) ->
+    Attrs = mnesia:table_info(Table, attributes),
+    [_Table | Values] = tuple_to_list(Record),
+    pyrlang_heap:dict([
+        {atom_to_binary(Attr, utf8), from_erl_value(Value)}
+     || {Attr, Value} <- lists:zip(Attrs, Values)
+    ]).
+
+mnesia_event_spec(Value) when is_tuple(Value) ->
+    list_to_tuple([mnesia_event_spec(Part) || Part <- tuple_to_list(Value)]);
+mnesia_event_spec({py_ref, _} = Ref) ->
+    case pyrlang_heap:type(Ref) of
+        list -> list_to_tuple([mnesia_event_spec(Part) || Part <- pyrlang_heap:list_items(Ref)]);
+        Type -> erlang:error({type_error, {mnesia_event_spec, Type}})
+    end;
+mnesia_event_spec(Value) when is_list(Value), not is_integer(hd(Value)) ->
+    list_to_tuple([mnesia_event_spec(Part) || Part <- Value]);
+mnesia_event_spec(Value) when is_binary(Value); is_atom(Value) ->
+    mnesia_atom(Value);
+mnesia_event_spec(Value) ->
+    Value.
+
+mnesia_tables(Value) ->
+    [mnesia_atom(Table) || Table <- pyrlang_iter:values(Value)].
+
+mnesia_nodes(Value) ->
+    [node_atom(Node) || Node <- pyrlang_iter:values(Value)].
+
+mnesia_storage_opt(_Name, none) ->
+    [];
+mnesia_storage_opt(Name, NodesValue) ->
+    [{Name, mnesia_nodes(NodesValue)}].
+
+mnesia_timeout(none) ->
+    infinity;
+mnesia_timeout(infinity) ->
+    infinity;
+mnesia_timeout(Timeout) when is_integer(Timeout), Timeout >= 0 ->
+    Timeout;
+mnesia_timeout(Timeout) ->
+    erlang:error({type_error, {mnesia_timeout, Timeout}}).
+
+mnesia_retries(none) ->
+    0;
+mnesia_retries(<<"infinity">>) ->
+    infinity;
+mnesia_retries(infinity) ->
+    infinity;
+mnesia_retries(Retries) when is_integer(Retries), Retries >= 0 ->
+    Retries;
+mnesia_retries(Retries) ->
+    erlang:error({type_error, {mnesia_retries, Retries}}).
+
+mnesia_table_type(Value) ->
+    case normalize_name(Value) of
+        <<"set">> -> set;
+        <<"ordered_set">> -> ordered_set;
+        <<"bag">> -> bag;
+        Other -> erlang:error({value_error, {mnesia_table_type, Other}})
+    end.
+
+mnesia_storage(Value) ->
+    case normalize_name(Value) of
+        <<"ram_copies">> -> ram_copies;
+        <<"disc_copies">> -> disc_copies;
+        <<"disc_only_copies">> -> disc_only_copies;
+        Other -> erlang:error({value_error, {mnesia_storage, Other}})
+    end.
+
+mnesia_atom(Value) ->
+    binary_to_atom(normalize_name(Value), utf8).
+
+mnesia_raise(Reason) ->
+    pyrlang_exception:raise(
+        pyrlang_exception:make(pyrlang_exception:type(<<"RuntimeError">>), {mnesia, Reason})
+    ).
 
 to_erl_value(none) ->
     undefined;
