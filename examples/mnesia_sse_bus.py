@@ -11,19 +11,6 @@ _STARTED = False
 _SUPERVISOR = None
 
 
-def ensure_atom(name):
-    try:
-        return erl.atom(name)
-    except ValueError:
-        return erl.apply("erlang", "binary_to_atom", [name, erl.atom("utf8")])
-
-
-def ensure_runtime_atoms():
-    ensure_atom(BUS_NAME)
-    ensure_atom(SUBSCRIBER_NAME)
-    ensure_atom("utf8")
-
-
 def ensure_table(table, fields):
     try:
         mnesia.create_table(
@@ -141,7 +128,6 @@ def setup():
     if _STARTED:
         return
 
-    ensure_runtime_atoms()
     if not mnesia.schema_exists():
         mnesia.create_schema([erl.node()])
     mnesia.start()

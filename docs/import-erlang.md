@@ -42,22 +42,30 @@ function or the pid convenience method:
 
 Erlang names such as registered process names, table names, and node names are
 atoms inside the VM. The proxy accepts strings in many places and converts them
-carefully. `erl.atom(name)` returns an existing atom and raises if creating that
-atom would be unsafe for the operation.
+carefully. Creation-oriented APIs that define application-owned names, such as
+`erl.register(name, pid)` and `GenServer.start(name=...)`, create atoms from
+Python strings. Lookup-oriented APIs do not create atoms.
 
     >>> erl.atom("ok") == erl.atom("ok")
     True
 
-For applications that must create a small, known set of runtime atoms, create
-them deliberately during startup rather than inside hot paths.
+`erl.atom(name)` is an existing-atom lookup helper. `whereis` and `unregister`
+also use existing atoms only: a missing registered name is simply absent.
 
-    >>> def ensure_atom(name):
-    ...     try:
-    ...         return erl.atom(name)
-    ...     except ValueError:
-    ...         return erl.apply("erlang", "binary_to_atom", [name, erl.atom("utf8")])
-    >>> ensure_atom("ok") == erl.atom("ok")
+    >>> erl.whereis("docs_missing_registered_name") is None
     True
+    >>> erl.unregister("docs_missing_registered_name") is None
+    True
+
+When code owns a small, known registered name, register it directly from a
+string.
+
+    >>> _ = erl.unregister("docs_registered_self")
+    >>> erl.register("docs_registered_self", erl.self())
+    True
+    >>> erl.whereis("docs_registered_self") == erl.self()
+    True
+    >>> _ = erl.unregister("docs_registered_self")
 
 ## Nested Proxy Modules
 

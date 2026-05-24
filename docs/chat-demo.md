@@ -39,9 +39,9 @@ data: hello from pyrlang
 
 ## Setup
 
-The demo's `setup()` function is idempotent. It creates runtime atoms, starts
-Mnesia, creates the `messages` and `counters` tables, waits for them, and then
-starts the supervisor if the bus is not registered.
+The demo's `setup()` function is idempotent. It starts Mnesia, creates the
+`messages` and `counters` tables, waits for them, and then starts the supervisor
+if the bus is not registered.
 
     >>> import erlang as erl
     >>> BUS_NAME = "docs_chat_bus"
@@ -86,21 +86,11 @@ starts the supervisor if the bus is not registered.
     ...         self.subscribed = table
     >>> mnesia = DemoMnesia()
     >>> setup_state = {"started": False}
-    >>> def ensure_atom(name):
-    ...     try:
-    ...         return erl.atom(name)
-    ...     except ValueError:
-    ...         return erl.apply("erlang", "binary_to_atom", [name, erl.atom("utf8")])
-    >>> def ensure_runtime_atoms():
-    ...     ensure_atom(BUS_NAME)
-    ...     ensure_atom(SUBSCRIBER_NAME)
-    ...     ensure_atom("utf8")
     >>> def ensure_table(table, fields):
     ...     mnesia.create_table(table, fields=fields, type="ordered_set", ram_copies=[erl.node()])
     >>> def setup():
     ...     if setup_state["started"]:
     ...         return
-    ...     ensure_runtime_atoms()
     ...     if not mnesia.schema_exists():
     ...         mnesia.create_schema([erl.node()])
     ...     mnesia.start()
@@ -180,7 +170,6 @@ The bus and table subscriber are children of one supervisor:
 
     >>> BUS_NAME = "docs_chat_supervised_bus"
     >>> SUBSCRIBER_NAME = "docs_chat_supervised_subscriber"
-    >>> ensure_runtime_atoms()
     >>> bus = erl.child("bus", start=LocalBus.start_link, name=BUS_NAME)
     >>> subscriber = erl.child(
     ...     "subscriber",

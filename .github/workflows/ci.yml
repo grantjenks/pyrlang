@@ -78,6 +78,7 @@ jobs:
 
       - name: Install test dependencies
         run: |
+          python -m pip install uv
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends sqlite3 postgresql-client
 
@@ -91,6 +92,7 @@ jobs:
           print(sys.version)
           print("stdlib", sysconfig.get_path("stdlib"))
           PY
+          uv --version
           rebar3 version
           erlfmt --version
           sqlite3 --version
@@ -101,3 +103,6 @@ jobs:
 
       - name: Run tests
         run: make test
+
+      - name: Check docs
+        run: uv run --frozen poe docs-check

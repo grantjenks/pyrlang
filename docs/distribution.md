@@ -49,7 +49,6 @@ shipping application-specific discovery data in every message.
     ...         return self
     ...     def handle_call(self, request, from_):
     ...         return erl.reply(self.value)
-    >>> _ = erl.apply("erlang", "binary_to_atom", ["docs_remote_counter", erl.atom("utf8")])
     >>> counter = RemoteCounter.start(name="docs_remote_counter")
     >>> pid = erl.whereis("docs_remote_counter", node=erl.node())
     >>> value = erl.call(pid, "get", timeout=1000)
@@ -57,8 +56,8 @@ shipping application-specific discovery data in every message.
     1
     >>> _ = counter.exit(erl.atom("normal"))
 
-The remote name must already exist as an atom on the remote node. This avoids
-creating atoms from untrusted input.
+Remote lookup does not create atoms on the target node. Start or register the
+named process on that node first, then resolve it with `whereis`.
 
 ## Remote Spawn
 

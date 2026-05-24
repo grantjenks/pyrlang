@@ -25,7 +25,6 @@ failure handling.
 A child spec names the child, the function that starts it, optional arguments,
 an optional registered name, and a restart policy.
 
-    >>> _ = erl.apply("erlang", "binary_to_atom", ["docs_supervised_worker", erl.atom("utf8")])
     >>> worker = erl.child(
     ...     "worker",
     ...     start=SupWorker.start_link,

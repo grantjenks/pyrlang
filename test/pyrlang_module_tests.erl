@@ -688,31 +688,63 @@ builtin_erlang_atom_uses_existing_atoms_test() ->
     pyrlang_heap:init(),
     ?assertMatch({ok, ok, _Env}, pyrlang:run_string("from erlang import atom\natom('ok')\n")).
 
-builtin_erlang_register_and_whereis_do_not_create_atoms_test() ->
+builtin_erlang_register_creates_name_and_whereis_does_not_create_missing_atoms_test() ->
     pyrlang_heap:init(),
-    Name = pyrlang_registered_actor_test,
-    _ = catch erlang:unregister(Name),
-    Source =
-        "from erlang import self, register, whereis\n"
-        "register('pyrlang_registered_actor_test', self())\n"
-        "(whereis('pyrlang_registered_actor_test') == self()) + (whereis('pyrlang_missing_actor_name') == None)\n",
+    Name = unique_atom_name(<<"pyrlang_registered_actor_test_">>),
+    Missing = unique_atom_name(<<"pyrlang_missing_actor_name_">>),
+    ?assertEqual(false, atom_exists(Name)),
+    ?assertEqual(false, atom_exists(Missing)),
+    Source = iolist_to_binary([
+        "from erlang import self, register, whereis\n",
+        "register('",
+        Name,
+        "', self())\n",
+        "(whereis('",
+        Name,
+        "') == self()) + (whereis('",
+        Missing,
+        "') == None)\n"
+    ]),
     ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)),
-    _ = catch erlang:unregister(Name),
+    ?assertEqual(true, atom_exists(Name)),
+    ?assertEqual(false, atom_exists(Missing)),
+    unregister_existing_name(Name),
     ok.
 
 builtin_erlang_unregister_removes_registered_name_test() ->
     pyrlang_heap:init(),
-    Name = pyrlang_registered_actor_test,
-    _ = catch erlang:unregister(Name),
-    Source =
-        "from erlang import self, register, unregister, whereis\n"
-        "register('pyrlang_registered_actor_test', self())\n"
-        "before = whereis('pyrlang_registered_actor_test')\n"
-        "unregister('pyrlang_registered_actor_test')\n"
-        "(before == self()) + (whereis('pyrlang_registered_actor_test') == None)\n",
+    Name = unique_atom_name(<<"pyrlang_registered_actor_test_">>),
+    Source = iolist_to_binary([
+        "from erlang import self, register, unregister, whereis\n",
+        "register('",
+        Name,
+        "', self())\n",
+        "before = whereis('",
+        Name,
+        "')\n",
+        "unregister('",
+        Name,
+        "')\n",
+        "(before == self()) + (whereis('",
+        Name,
+        "') == None)\n"
+    ]),
     ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)),
-    _ = catch erlang:unregister(Name),
+    unregister_existing_name(Name),
     ok.
+
+builtin_erlang_unregister_missing_name_does_not_create_atom_test() ->
+    pyrlang_heap:init(),
+    Name = unique_atom_name(<<"pyrlang_missing_unregister_name_">>),
+    ?assertEqual(false, atom_exists(Name)),
+    Source = iolist_to_binary([
+        "from erlang import unregister\n",
+        "unregister('",
+        Name,
+        "') is None\n"
+    ]),
+    ?assertMatch({ok, true, _Env}, pyrlang:run_string(Source)),
+    ?assertEqual(false, atom_exists(Name)).
 
 builtin_erlang_node_and_nodes_are_string_surfaces_test() ->
     pyrlang_heap:init(),
@@ -942,39 +974,47 @@ builtin_erlang_pids_have_process_methods_test() ->
 
 builtin_erlang_genserver_call_cast_info_and_name_test() ->
     pyrlang_heap:init(),
-    Name = pyrlang_genserver_counter_test,
-    _ = catch erlang:unregister(Name),
-    Source =
-        "import erlang as erl\n"
-        "class Counter(erl.GenServer):\n"
-        "    def init(self, start=0):\n"
-        "        self.n = start\n"
-        "        return self\n"
-        "    def handle_call(self, request, from_):\n"
-        "        match request:\n"
-        "            case 'inc':\n"
-        "                self.n += 1\n"
-        "                return erl.reply(self.n)\n"
-        "            case 'get':\n"
-        "                return erl.reply(self.n)\n"
-        "    def handle_cast(self, message):\n"
-        "        if message == 'add':\n"
-        "            self.n += 10\n"
-        "        return erl.noreply()\n"
-        "    def handle_info(self, message):\n"
-        "        if message == 'tick':\n"
-        "            self.n += 100\n"
-        "        return erl.noreply()\n"
-        "pid = Counter.start_link(1, name='pyrlang_genserver_counter_test')\n"
-        "a = erl.call(pid, 'inc', timeout=1000)\n"
-        "erl.cast('pyrlang_genserver_counter_test', 'add')\n"
-        "pid.send('tick')\n"
-        "b = erl.call('pyrlang_genserver_counter_test', 'get', timeout=1000)\n"
-        "result = a + b\n"
-        "pid.exit(erl.atom('normal'))\n"
-        "result\n",
+    Name = unique_atom_name(<<"pyrlang_genserver_counter_test_">>),
+    ?assertEqual(false, atom_exists(Name)),
+    Source = iolist_to_binary([
+        "import erlang as erl\n",
+        "class Counter(erl.GenServer):\n",
+        "    def init(self, start=0):\n",
+        "        self.n = start\n",
+        "        return self\n",
+        "    def handle_call(self, request, from_):\n",
+        "        match request:\n",
+        "            case 'inc':\n",
+        "                self.n += 1\n",
+        "                return erl.reply(self.n)\n",
+        "            case 'get':\n",
+        "                return erl.reply(self.n)\n",
+        "    def handle_cast(self, message):\n",
+        "        if message == 'add':\n",
+        "            self.n += 10\n",
+        "        return erl.noreply()\n",
+        "    def handle_info(self, message):\n",
+        "        if message == 'tick':\n",
+        "            self.n += 100\n",
+        "        return erl.noreply()\n",
+        "pid = Counter.start_link(1, name='",
+        Name,
+        "')\n",
+        "a = erl.call(pid, 'inc', timeout=1000)\n",
+        "erl.cast('",
+        Name,
+        "', 'add')\n",
+        "pid.send('tick')\n",
+        "b = erl.call('",
+        Name,
+        "', 'get', timeout=1000)\n",
+        "result = a + b\n",
+        "pid.exit(erl.atom('normal'))\n",
+        "result\n"
+    ]),
     ?assertMatch({ok, 114, _Env}, pyrlang:run_string(Source)),
-    _ = catch erlang:unregister(Name),
+    ?assertEqual(true, atom_exists(Name)),
+    unregister_existing_name(Name),
     ok.
 
 builtin_erlang_genserver_crash_is_visible_to_monitor_test() ->
@@ -1047,6 +1087,33 @@ builtin_erlang_supervise_restarts_source_children_test() ->
         "sup.exit(erl.atom('normal'))\n"
         "result\n",
     ?assertMatch({ok, 6, _Env}, pyrlang:run_string(Source)).
+
+builtin_erlang_supervised_child_name_creates_registered_genserver_atom_test() ->
+    pyrlang_heap:init(),
+    Name = unique_atom_name(<<"pyrlang_supervised_named_worker_test_">>),
+    ?assertEqual(false, atom_exists(Name)),
+    Source = iolist_to_binary([
+        "import erlang as erl\n",
+        "class NamedWorker(erl.GenServer):\n",
+        "    def handle_call(self, request, from_):\n",
+        "        return erl.reply('pong')\n",
+        "child = erl.child('named', start=NamedWorker.start_link, name='",
+        Name,
+        "', restart='permanent')\n",
+        "sup = erl.supervise(children=[child], max_restarts=3, max_seconds=5)\n",
+        "pid = erl.whereis('",
+        Name,
+        "')\n",
+        "result = (pid is not None) + (erl.call('",
+        Name,
+        "', 'ping', timeout=1000) == 'pong')\n",
+        "sup.exit(erl.atom('normal'))\n",
+        "result\n"
+    ]),
+    ?assertMatch({ok, 2, _Env}, pyrlang:run_string(Source)),
+    ?assertEqual(true, atom_exists(Name)),
+    unregister_existing_name(Name),
+    ok.
 
 builtin_os_environ_is_actor_local_mapping_test() ->
     pyrlang_heap:init(),
@@ -2354,6 +2421,25 @@ temp_dir() ->
             ])
         )
     ).
+
+unique_atom_name(Prefix) ->
+    iolist_to_binary([Prefix, integer_to_binary(erlang:unique_integer([positive]))]).
+
+atom_exists(Name) ->
+    try
+        _ = binary_to_existing_atom(Name, utf8),
+        true
+    catch
+        error:badarg -> false
+    end.
+
+unregister_existing_name(Name) ->
+    try
+        _ = erlang:unregister(binary_to_existing_atom(Name, utf8)),
+        ok
+    catch
+        error:badarg -> ok
+    end.
 
 start_distribution_peer() ->
     ok = ensure_distribution_started(),

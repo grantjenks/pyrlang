@@ -32,7 +32,14 @@ child(Id, Fun, Args, Restart) when is_function(Fun), is_list(Args) ->
 
 -spec child_call(term(), term(), [term()], map(), restart()) -> child_spec().
 child_call(Id, Start, Args, KwArgs, Restart) when is_list(Args), is_map(KwArgs) ->
-    #{id => Id, start => Start, args => Args, kwargs => KwArgs, start_type => call, restart => Restart}.
+    #{
+        id => Id,
+        start => Start,
+        args => Args,
+        kwargs => KwArgs,
+        start_type => call,
+        restart => Restart
+    }.
 
 -spec start([child_spec()] | map()) -> pid().
 start(Config) ->

@@ -3465,7 +3465,7 @@ genserver_start_common(Class, Args, KwArgs0, Linked) ->
 maybe_register_genserver(none, _Pid) ->
     ok;
 maybe_register_genserver(Name, Pid) ->
-    Atom = existing_atom_or_raise(Name),
+    Atom = create_atom(Name),
     case {pyrlang_actor:whereis(Atom), erlang:is_process_alive(Pid)} of
         {undefined, true} ->
             true = pyrlang_actor:register(Atom, Pid),
@@ -6279,14 +6279,18 @@ builtin_apply(Args, _KwArgs) ->
     erlang:error({arity_error, {erlang_apply, length(Args)}}).
 
 builtin_register(Name, Pid) ->
-    pyrlang_actor:register(existing_atom_or_raise(Name), Pid).
+    pyrlang_actor:register(create_atom(Name), Pid).
 
 builtin_unregister(Name) ->
-    Atom = existing_atom_or_raise(Name),
-    try
-        pyrlang_actor:unregister(Atom)
-    catch
-        error:badarg ->
+    case existing_atom(Name) of
+        {ok, Atom} ->
+            try
+                pyrlang_actor:unregister(Atom)
+            catch
+                error:badarg ->
+                    none
+            end;
+        error ->
             none
     end.
 
@@ -6336,8 +6340,11 @@ existing_atom(Value) ->
         error:badarg -> error
     end.
 
-node_atom(Value) ->
+create_atom(Value) ->
     binary_to_atom(normalize_name(Value), utf8).
+
+node_atom(Value) ->
+    create_atom(Value).
 
 mnesia_env() ->
     #{

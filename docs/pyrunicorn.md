@@ -36,7 +36,6 @@ actor.
     ...         if request == "inc":
     ...             self.value += 1
     ...         return erl.reply(self.value)
-    >>> _ = erl.apply("erlang", "binary_to_atom", ["docs_web_counter", erl.atom("utf8")])
     >>> counter_pid = WebCounter.start(name="docs_web_counter")
     >>> def application(environ, start_response):
     ...     counter = erl.whereis("docs_web_counter")

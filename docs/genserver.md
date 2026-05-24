@@ -46,7 +46,6 @@ caller, which is the normal choice under a supervisor.
     >>> erl.call(linked, "get", timeout=1000)
     0
     >>> _ = linked.exit(erl.atom("normal"))
-    >>> _ = erl.apply("erlang", "binary_to_atom", ["docs_counter", erl.atom("utf8")])
     >>> named = Counter.start_link(0, name="docs_counter")
     >>> erl.call("docs_counter", "get", timeout=1000)
     0
