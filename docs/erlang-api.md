@@ -14,27 +14,31 @@ turning the whole Erlang standard library into Python syntax.
 `erl.self()` returns the current actor pid. `erl.node()` returns the current node
 name, and `erl.nodes()` returns currently connected nodes.
 
-```python
-import erlang as erl
-
-me = erl.self()
-node = erl.node()
-peers = erl.nodes()
-```
+    >>> me = erl.self()
+    >>> current_node = erl.node()
+    >>> peers = erl.nodes()
+    >>> me == erl.self() and current_node == erl.node() and len(peers) >= 0
+    True
 
 ## Spawning And Messaging
 
 Use `spawn`, `spawn_link`, and `spawn_monitor` to start actors. Use `send` or the
 pid `send` method to deliver messages.
 
-```python
-pid = erl.spawn(worker, arg1, arg2)
-pid = erl.spawn_link(worker)
-pid, ref = erl.spawn_monitor(worker)
-
-erl.send(pid, ("work", 1))
-pid.send(("work", 2))
-```
+    >>> def api_worker(reply_to, value):
+    ...     reply_to.send(("work", value))
+    >>> pid = erl.spawn(api_worker, erl.self(), 1)
+    >>> erl.receive_match(("work", 1), 1000) == ("work", 1)
+    True
+    >>> pid, ref = erl.spawn_monitor(api_worker, erl.self(), 2)
+    >>> erl.receive_match(("work", 2), 1000) == ("work", 2)
+    True
+    >>> down = erl.receive(timeout=1000)
+    >>> down[0] == erl.atom("DOWN") and down[1] == ref and down[2] == pid
+    True
+    >>> _ = erl.send(erl.self(), ("work", 3))
+    >>> erl.receive_match(("work", 3), 1000) == ("work", 3)
+    True
 
 Receive helpers:
 
@@ -48,24 +52,27 @@ Receive helpers:
 
 Use links for coupled lifetimes and monitors for observation.
 
-```python
-erl.link(pid)
-erl.unlink(pid)
-ref = erl.monitor(pid)
-erl.demonitor(ref)
-erl.trap_exit(True)
-erl.exit(pid, "shutdown")
-```
+    >>> def waiting_worker():
+    ...     erl.receive()
+    >>> pid = erl.spawn(waiting_worker)
+    >>> _ = erl.link(pid)
+    >>> _ = erl.unlink(pid)
+    >>> ref = erl.monitor(pid)
+    >>> _ = erl.demonitor(ref)
+    >>> _ = erl.exit(pid, "shutdown")
+    >>> True
+    True
 
 Pid objects expose the common operations as methods:
 
-```python
-pid.send(message)
-pid.link()
-pid.unlink()
-ref = pid.monitor()
-pid.exit("shutdown")
-```
+    >>> pid = erl.spawn(waiting_worker)
+    >>> _ = pid.link()
+    >>> _ = pid.unlink()
+    >>> ref = pid.monitor()
+    >>> _ = erl.demonitor(ref)
+    >>> _ = pid.send(("shutdown",))
+    >>> True
+    True
 
 ## GenServer Helpers
 

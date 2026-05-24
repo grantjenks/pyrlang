@@ -38,18 +38,25 @@ while removing the boilerplate of a manual receive loop.
 `start` creates an unlinked server. `start_link` creates a server linked to the
 caller, which is the normal choice under a supervisor.
 
-```python
-pid = Counter.start(0)
-pid = Counter.start_link(0)
-pid = Counter.start_link(0, name="counter")
-```
+    >>> pid = Counter.start(0)
+    >>> erl.call(pid, "get", timeout=1000)
+    0
+    >>> _ = pid.exit(erl.atom("normal"))
+    >>> linked = Counter.start_link(0)
+    >>> erl.call(linked, "get", timeout=1000)
+    0
+    >>> _ = linked.exit(erl.atom("normal"))
+    >>> _ = erl.apply("erlang", "binary_to_atom", ["docs_counter", erl.atom("utf8")])
+    >>> named = Counter.start_link(0, name="docs_counter")
+    >>> erl.call("docs_counter", "get", timeout=1000)
+    0
 
 Registered names let callers use a stable address:
 
-```python
-erl.call("counter", "get", timeout=5000)
-erl.cast("counter", "add")
-```
+    >>> _ = erl.cast("docs_counter", "add")
+    >>> erl.call("docs_counter", "get", timeout=1000)
+    10
+    >>> _ = named.exit(erl.atom("normal"))
 
 ## Callbacks
 
@@ -77,12 +84,14 @@ has a chance to call it.
 GenServer state is ordinary actor-local Python object state. Put it on `self`.
 Do not expect other actors to observe mutations directly.
 
-```python
-class Cache(erl.GenServer):
-    def init(self):
-        self.values = {}
-        return self
-```
+    >>> class Cache(erl.GenServer):
+    ...     def init(self):
+    ...         self.values = {}
+    ...         return self
+    >>> cache = Cache.start()
+    >>> cache is not None
+    True
+    >>> _ = cache.exit(erl.atom("normal"))
 
 ## When To Use It
 

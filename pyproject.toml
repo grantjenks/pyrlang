@@ -31,11 +31,14 @@ env = { LC_ALL = "C", LANG = "C" }
 [tool.poe.tasks.docs-doctest]
 cmd = "./bin/pyrlang -m doctest docs/*.md"
 
+[tool.poe.tasks.docs-test]
+sequence = ["docs-clean", "docs-doctest"]
+
 [tool.poe.tasks.docs-check]
-sequence = ["docs-doctest", "docs"]
+sequence = ["docs-test", "docs"]
 
 [tool.poe.tasks.docs-clean]
-cmd = "rm -rf docs/_build"
+cmd = "rm -rf docs/_build Mnesia.nonode@nohost"
 
 [tool.poe.tasks.docs-rsync]
 cmd = "rsync --rsync-path 'sudo -u herokuish rsync' -azP --stats --delete docs/_build/html/ grantjenks:/srv/www/grantjenks.com/public/docs/pyrlang/"

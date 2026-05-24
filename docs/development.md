@@ -62,15 +62,12 @@ lists, or dictionaries whose display may include runtime-specific references.
     >>> erl.self() == erl.self()
     True
 
-Use ordinary fenced code blocks for examples that should be shown but not
-executed by doctest:
+Use fenced blocks for shell commands, literal output, and Sphinx directives.
+Use doctest prompt blocks for Pyrlang source:
 
-```python
-import erlang as erl
-from erlang import mnesia
-
-mnesia.start()
-```
+    >>> from erlang import mnesia
+    >>> mnesia.__name__ == "erlang.mnesia"
+    True
 
 ## Sphinx Setup
 

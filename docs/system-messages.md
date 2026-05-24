@@ -17,22 +17,22 @@ Python code.
 `ref` correlates the reply to the request. `reply_to` is the pid that should
 receive the reply.
 
-```python
-from erlang import Call, make_ref, self
-
-message = Call(ref=make_ref(), reply_to=self(), request=("get", "state"))
-```
+    >>> from erlang import Call, make_ref, self
+    >>> message = Call(ref=make_ref(), reply_to=self(), request=("get", "state"))
+    >>> message.reply_to == self() and message.request == ("get", "state")
+    True
 
 ## `Reply`
 
 `Reply(ref, value)` carries the response for a call.
 
-```python
-from erlang import Reply
-
-reply = Reply(ref=call.ref, value=result)
-call.reply_to.send(reply)
-```
+    >>> result = {"status": "ok"}
+    >>> reply = Reply(ref=message.ref, value=result)
+    >>> _ = message.reply_to.send(reply)
+    >>> import erlang as erl
+    >>> received = erl.receive(timeout=1000)
+    >>> received.ref == message.ref and received.value["status"] == "ok"
+    True
 
 `erl.GenServer` and `erl.call` handle this shape for the common server case, so
 most application code should use those helpers instead of hand-writing the
@@ -44,16 +44,14 @@ protocol.
 Low-level monitor messages from the BEAM also arrive as tuple-shaped messages
 whose first element is the atom `DOWN`.
 
-```python
-import erlang as erl
-
-pid, ref = erl.spawn_monitor(worker)
-message = erl.receive(timeout=5000)
-match message:
-    case (tag, got_ref, got_pid, reason) if tag == erl.atom("DOWN"):
-        assert got_ref == ref
-        assert got_pid == pid
-```
+    >>> import erlang as erl
+    >>> def worker():
+    ...     return "done"
+    >>> pid, ref = erl.spawn_monitor(worker)
+    >>> message = erl.receive(timeout=1000)
+    >>> matched = message[0] == erl.atom("DOWN") and message[1] == ref and message[2] == pid
+    >>> matched
+    True
 
 Constructed message classes can also be used in ordinary Python code:
 
@@ -68,14 +66,15 @@ Constructed message classes can also be used in ordinary Python code:
 `trap_exit(True)` is enabled, linked-process exits arrive in the mailbox instead
 of killing the current actor.
 
-```python
-import erlang as erl
-
-erl.trap_exit(True)
-pid = erl.spawn_link(worker)
-message = erl.receive(timeout=5000)
-erl.trap_exit(False)
-```
+    >>> _ = erl.trap_exit(True)
+    >>> def linked_worker():
+    ...     erl.receive()
+    >>> pid = erl.spawn_link(linked_worker)
+    >>> _ = erl.exit(pid, "shutdown")
+    >>> message = erl.receive(timeout=1000)
+    >>> _ = erl.trap_exit(False)
+    >>> message[0] == erl.atom("EXIT") and message[1] == pid
+    True
 
 ## Matching Style
 

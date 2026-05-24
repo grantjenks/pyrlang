@@ -25,15 +25,16 @@ failure handling.
 A child spec names the child, the function that starts it, optional arguments,
 an optional registered name, and a restart policy.
 
-```python
-worker = erl.child(
-    "worker",
-    start=Worker.start_link,
-    args=["primary"],
-    name="worker",
-    restart="permanent",
-)
-```
+    >>> _ = erl.apply("erlang", "binary_to_atom", ["docs_supervised_worker", erl.atom("utf8")])
+    >>> worker = erl.child(
+    ...     "worker",
+    ...     start=SupWorker.start_link,
+    ...     args=["primary"],
+    ...     name="docs_supervised_worker",
+    ...     restart="permanent",
+    ... )
+    >>> worker is not None
+    True
 
 Restart policies:
 
@@ -43,25 +44,30 @@ Restart policies:
 
 ## Starting A Supervisor
 
-```python
-sup = erl.supervise(
-    children=[worker],
-    strategy="one_for_one",
-    max_restarts=3,
-    max_seconds=5,
-)
-```
+    >>> sup = erl.supervise(
+    ...     children=[worker],
+    ...     strategy="one_for_one",
+    ...     max_restarts=3,
+    ...     max_seconds=5,
+    ... )
+    >>> erl.receive(timeout=1000) == ("started", "primary")
+    True
 
 The current supervisor strategy is `one_for_one`: a child failure restarts that
 child according to its restart policy.
 
 ## Inspecting And Managing Children
 
-```python
-children = erl.which_children(sup)
-erl.stop_child(sup, "worker")
-erl.restart_child(sup, "worker")
-```
+    >>> children = erl.which_children(sup)
+    >>> len(children) == 1
+    True
+    >>> _ = erl.stop_child(sup, "worker")
+    >>> len(erl.which_children(sup)) == 0
+    True
+    >>> _pid = erl.restart_child(sup, "worker")
+    >>> erl.receive(timeout=1000) == ("started", "primary")
+    True
+    >>> _ = sup.exit(erl.atom("normal"))
 
 `which_children` returns child ids and pids. Use it for diagnostics and tests,
 not as the primary application protocol.

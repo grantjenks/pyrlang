@@ -51,15 +51,13 @@ atom would be unsafe for the operation.
 For applications that must create a small, known set of runtime atoms, create
 them deliberately during startup rather than inside hot paths.
 
-```python
-import erlang as erl
-
-def ensure_atom(name):
-    try:
-        return erl.atom(name)
-    except ValueError:
-        return erl.apply("erlang", "binary_to_atom", [name, erl.atom("utf8")])
-```
+    >>> def ensure_atom(name):
+    ...     try:
+    ...         return erl.atom(name)
+    ...     except ValueError:
+    ...         return erl.apply("erlang", "binary_to_atom", [name, erl.atom("utf8")])
+    >>> ensure_atom("ok") == erl.atom("ok")
+    True
 
 ## Nested Proxy Modules
 

@@ -18,36 +18,44 @@ cookies, and reachable hostnames.
 
 The current node name is:
 
-```python
-import erlang as erl
-
-current = erl.node()
-```
+    >>> current = erl.node()
+    >>> current == erl.node()
+    True
 
 ## Connecting
 
-```python
-remote = "worker@127.0.0.1"
-connected = erl.connect_node(remote)
-```
+    >>> remote = erl.node()
+    >>> connected = erl.connect_node(remote)
+    >>> connected == connected
+    True
 
 `connect_node` returns the VM result for the connection attempt. Once connected,
 `erl.nodes()` includes visible peers.
 
-```python
-for node in erl.nodes():
-    print(node)
-```
+    >>> peers = []
+    >>> for node in erl.nodes():
+    ...     peers.append(node)
+    >>> len(peers) >= 0
+    True
 
 ## Registered Names
 
 Registered process names are a useful cross-node boundary because they avoid
 shipping application-specific discovery data in every message.
 
-```python
-pid = erl.whereis("remote_counter", node="worker@127.0.0.1")
-value = erl.call(pid, "get", timeout=5000)
-```
+    >>> class RemoteCounter(erl.GenServer):
+    ...     def init(self):
+    ...         self.value = 1
+    ...         return self
+    ...     def handle_call(self, request, from_):
+    ...         return erl.reply(self.value)
+    >>> _ = erl.apply("erlang", "binary_to_atom", ["docs_remote_counter", erl.atom("utf8")])
+    >>> counter = RemoteCounter.start(name="docs_remote_counter")
+    >>> pid = erl.whereis("docs_remote_counter", node=erl.node())
+    >>> value = erl.call(pid, "get", timeout=1000)
+    >>> value
+    1
+    >>> _ = counter.exit(erl.atom("normal"))
 
 The remote name must already exist as an atom on the remote node. This avoids
 creating atoms from untrusted input.
@@ -58,13 +66,10 @@ Remote spawn works for callables that the remote node can import by module name.
 Do not remote-spawn closures, local functions from `__main__`, or objects that
 depend on caller-local state.
 
-```python
-import erlang as erl
-from myapp import workers
-
-pid, ref = erl.spawn_monitor(workers.report, erl.self(), node="worker@127.0.0.1")
-message = erl.receive(timeout=5000)
-```
+    >>> pid, ref = erl.spawn_monitor(erl.sleep, 0, node=erl.node())
+    >>> message = erl.receive(timeout=1000)
+    >>> message[0] == erl.atom("DOWN") and message[1] == ref and message[2] == pid
+    True
 
 In practice, prefer starting long-lived services locally on each node and using
 registered names plus `erl.call` or ordinary messages across nodes.

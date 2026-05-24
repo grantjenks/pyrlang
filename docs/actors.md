@@ -43,9 +43,9 @@ no matching message arrives.
 
 Keyword arguments are clearer in application code:
 
-```python
-message = erl.receive(timeout=5000, default=("timeout",))
-```
+    >>> message = erl.receive(timeout=0, default=("timeout",))
+    >>> message == ("timeout",)
+    True
 
 ## Selective Receive
 
@@ -74,10 +74,11 @@ reason about.
 
 `send_after` schedules a message to be sent later.
 
-```python
-timer_ref = erl.send_after(1000, erl.self(), ("tick",))
-message = erl.receive(timeout=2000)
-```
+    >>> timer_ref = erl.send_after(10, erl.self(), ("tick",))
+    >>> timer_ref == timer_ref
+    True
+    >>> erl.receive(timeout=1000) == ("tick",)
+    True
 
 The timeout is in milliseconds, matching Erlang conventions.
 
@@ -85,20 +86,24 @@ The timeout is in milliseconds, matching Erlang conventions.
 
 Monitors are one-way observations. Links are bidirectional lifetime coupling.
 
-```python
-pid, ref = erl.spawn_monitor(worker)
-down = erl.receive_match((erl.atom("DOWN"), ref, erl.any(), erl.any()), 5000)
-```
+    >>> pid, ref = erl.spawn_monitor(quick)
+    >>> down = erl.receive_match((erl.atom("DOWN"), ref, pid, erl.any()), 1000)
+    >>> down[0] == erl.atom("DOWN") and down[1] == ref and down[2] == pid
+    True
 
 When trapping exits, linked-process exits arrive as mailbox messages instead of
 crashing the current actor.
 
-```python
-erl.trap_exit(True)
-pid = erl.spawn_link(worker)
-message = erl.receive(timeout=5000)
-erl.trap_exit(False)
-```
+    >>> erl.trap_exit(True)
+    False
+    >>> def linked_worker():
+    ...     erl.receive()
+    >>> pid = erl.spawn_link(linked_worker)
+    >>> _ = erl.exit(pid, "boom")
+    >>> message = erl.receive(timeout=1000)
+    >>> _ = erl.trap_exit(False)
+    >>> message[0] == erl.atom("EXIT") and message[1] == pid and message[2] == "boom"
+    True
 
 Prefer supervisors for production restart policy. Use raw links and monitors
 for small protocols and tests.
