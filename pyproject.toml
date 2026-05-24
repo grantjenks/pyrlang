@@ -2,8 +2,31 @@
 requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
+[project]
+name = "pyrlang"
+requires-python = ">=3.9"
+dynamic = [
+    "authors",
+    "description",
+    "readme",
+    "scripts",
+    "urls",
+    "version",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "myst-parser>=3",
+    "poethepoet>=0.32",
+    "sphinx>=7",
+]
+
 [tool.poe.tasks.docs]
 cmd = "sphinx-build -b html docs docs/_build/html"
+env = { LC_ALL = "C", LANG = "C" }
 
 [tool.poe.tasks.docs-doctest]
 cmd = "./bin/pyrlang -m doctest docs/*.md"

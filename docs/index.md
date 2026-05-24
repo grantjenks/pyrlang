@@ -16,6 +16,18 @@ The guide starts with ordinary Pyrlang source code, then introduces
 :caption: Guide
 
 tutorial
+runtime-model
+import-erlang
+erlang-api
+actors
+system-messages
+genserver
+supervisors
+distribution
+mnesia
+pyrunicorn
+chat-demo
+development
 ```
 
 ## Building These Docs
@@ -27,4 +39,4 @@ prompts in indented Markdown code blocks so they can be run by Pyrlang itself:
 
 The Poe task is:
 
-    poe docs-check
+    uv run poe docs-check
