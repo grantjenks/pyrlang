@@ -37,7 +37,7 @@ jobs:
             archs: arm64
             runner_arch: arm64
             macos_deployment_target: "14.0"
-            build_openssl: false
+            build_openssl: true
             setup_beam: false
 
           - name: macOS x86_64
