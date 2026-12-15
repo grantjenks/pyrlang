@@ -78,6 +78,7 @@ jobs:
 
     env:
       CIBW_ARCHS: ${{ matrix.archs }}
+      CIBW_ENVIRONMENT_PASS_LINUX: PYRLANG_VERSION
       CIBW_BEFORE_ALL_LINUX: bash {project}/scripts/build-otp-linux.sh
       CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
       CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
@@ -168,16 +169,20 @@ jobs:
           path: wheelhouse
           merge-multiple: true
 
-      - name: Check wheel size
+      - name: Check wheel versions and sizes
         run: |
           python - <<'PY'
+          import os
           from pathlib import Path
 
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
           limit = 100 * 1024 * 1024
           wheels = sorted(Path("wheelhouse").glob("*.whl"))
           if not wheels:
               raise SystemExit("no wheels built")
           for wheel in wheels:
+              if not wheel.name.startswith(f"pyrlang-{version}-"):
+                  raise SystemExit(f"{wheel.name} does not match release {version}")
               size = wheel.stat().st_size
               print(f"{wheel.name}: {size / 1024 / 1024:.2f} MiB")
               if size > limit:
